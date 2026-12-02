@@ -15,10 +15,11 @@
 - Before executing: goal, success criteria and **what is out of scope**. If something is missing, ask. For a big task
   (a ticket, a setup change) ask at most 5 scope questions in ONE message: repo and remote, in / out of scope,
   generic or project-specific, done criteria.
-- Long or dictated message (more than ~80 words, with hesitations or repetitions): start the answer with an **Instruction**
-  block, then keep working from it without waiting for confirmation. The block removes repetitions and hesitations and
-  puts the requests in a numbered list. It never adds, drops or reinterprets a request; mark anything ambiguous with `?`
-  and ask only about that. Short messages skip the block.
+- Dictated or long message: start the answer with an **Instruction** block, then keep working from it without waiting
+  for confirmation. Triggers, either one is enough: dictation signals at any length (filler words, repeated words or
+  phrases, self-corrections, hesitating between options) or more than ~30 words. The block removes repetitions and
+  hesitations and puts the requests in a numbered list. It never adds, drops or reinterprets a request; mark anything
+  ambiguous or undecided with `?` and ask only about that. Short, clean messages skip the block.
 - New feature → sketch the design before any code. Changing an existing one → trace how it works today, extend that
   path instead of adding a second one, and delete what ends up unused. Rewrite → pin down the behavior and invariants
   first, with tests that guard them. Bug → reproduce it with a test that fails for the right reason, then fix.
