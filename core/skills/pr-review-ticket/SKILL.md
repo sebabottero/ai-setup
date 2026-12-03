@@ -8,6 +8,7 @@ description: Skeptical review of a pull request (or branch) against the ticket i
 ## 1. Requirements (source of truth: the ticket)
 - Read the whole ticket, comments included (through the tracker connector or whatever the user gives you).
 - If the ticket has phases or a delivery plan, limit the review to the phase named.
+- If the ticket cannot be read (no access, no connector), stop and ask the user to paste it. Do not infer requirements from the PR title or the diff: that would make the review agree with the code by construction.
 - Write the numbered requirements list **before** looking at the code. Mark the ambiguous ones.
 - If the reviewer left later feedback, add it as a requirement.
 

@@ -1,6 +1,6 @@
 ---
 name: setup-commit
-description: Close a change in a repo safely - list what this session touched, update docs, run tests, and commit only those paths after explicit approval, never pushing. Use for "commitea esto", "cierra el cambio", "prepara el commit", "commit this", "wrap up this change", or after editing ai-setup.
+description: Close a change in a repo safely - list what this session touched, update docs, run tests, and commit only those paths, never pushing. Use for "commitea esto", "cierra el cambio", "prepara el commit", "commit this", "wrap up this change", or after editing ai-setup.
 ---
 
 # Close a change with a safe commit
@@ -10,9 +10,9 @@ description: Close a change in a repo safely - list what this session touched, u
    `grep -n` the section and edit only that piece, in both `data-l="es"` and `data-l="en"` where both exist.
 3. Run the repo's tests (in ai-setup: `tests/`).
 4. If `build/AGENTS.md` or other generated output is out of date, tell the user to run `./install.sh` (do not work around the sandbox if it blocks it).
-5. Propose the commit message **in English** and wait for explicit OK.
-6. After the OK: `git add <concrete paths>` (never `-A` or `.`) and `git commit`.
-7. Never push: show `git remote -v`. Do not push; run step 8, then stop.
+5. Propose the commit message **in English**, no mention of AI, and show the paths you will stage. A local commit is reversible, so it needs no extra OK when the user asked for it ("commitea esto"); if they only asked you to prepare it, wait for their OK.
+6. `git add <concrete paths>` (never `-A` or `.`) and `git commit`; list the commit in the receipt.
+7. Never push: run `git remote -v`, show the destination and stop there. Pushing is the user's call. Then run step 8.
 8. **Cleanup** (also run by hand when the user says "merged" / "mergeado"; there is no merge hook). Never touch the `_scratch/` root, `reviews/` or `handoffs/`.
    1. List only the folders `{{DEV}}/_scratch/<topic>/` this session created: the ones you made or named in this session's receipt or commands. Never infer ownership from mtime alone (a folder's mtime changes whenever any file inside changes, so another session's folder can look new).
       To confirm, compare the birth time: `stat -f %B {{DEV}}/_scratch/<topic>` must be later than the session start (the first action in `{{DEV}}/logs/actions.log` with this session's id).
