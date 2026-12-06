@@ -26,49 +26,33 @@ class Wording(unittest.TestCase):
         for needle in needles:
             self.assertIn(needle.lower(), text, f"{os.path.basename(path)} lacks: {needle}")
 
-    def test_9_default_off_and_only_for_the_high_tier_at_gate_1(self):
-        self.assert_in(
-            TICKET_FLOW, "cross-provider review (opt-in, high tier only)", "only when it is **high**, gate 1 carries one more line",
-            "any other tier, or no tier: no line, no question", "the default is off", "silence or a plain ok means off",
-            "--cross-review on|off",
-        )
-
-    def test_9_second_reviewer_is_another_provider_on_the_same_diff(self):
-        self.assert_in(
-            TICKET_FLOW, "codex or opencode with a non-claude model", "the same range, plan or `criteria.md` as `sub-review`",
-            "codex exec --sandbox read-only", "opencode run --agent sub-review-xprov --model <non-claude provider/model>",
-        )
+    def test_9_ticket_flow_no_longer_offers_a_cross_provider_review(self):
+        """ticket-flow dropped the cross-provider review (never used in a run); the agent and its docs go in a follow-up."""
+        text = flat(TICKET_FLOW)
+        for needle in ("cross-provider", "cross-review", "sub-review-xprov", "codex exec"):
+            self.assertNotIn(needle, text)
 
     def test_9_second_reviewer_is_read_only(self):
-        self.assert_in(TICKET_FLOW, "it is read-only: it edits nothing and writes no file")
         self.assert_in(XPROV, "edit: none", "bash: read-only", "read only, with no exception", "never edit, create or delete any file")
         self.assertNotIn("Write", re.search(r"claude_tools: (.*)", open(XPROV).read()).group(1))
-
-    def test_9_report_goes_to_a_separate_path_and_both_are_kept(self):
-        self.assert_in(
-            TICKET_FLOW, "<branch>.<provider>.md", "the merge gate's `<branch>.md` is not touched",
-            "`sub-review`'s report and the second one are both kept", "--reviewer <provider>",
-        )
 
     def test_9_same_findings_table_as_sub_review(self):
         self.assert_in(XPROV, "`| severity | triage | reason | file:line | problem | fix |`", "`blocking`", "`fix_now`", "`defer`", "`reject`")
 
     def test_9_launch_commands_are_said_to_be_unverified(self):
-        for path in (TICKET_FLOW, REFERENCE):
+        for path in (REFERENCE,):
             self.assert_in(path, "not verified end to end", "not run in a real ticket")
 
     def test_9_opencode_needs_a_non_claude_model_and_saving_asks_each_time(self):
-        self.assert_in(TICKET_FLOW, "`--model` is mandatory and must be a non-claude model", "otherwise it is not a second provider")
-        for path in (TICKET_FLOW, REFERENCE):
+        for path in (REFERENCE,):
             self.assert_in(path, "in opencode, saving the second report asks for ok each time", "only edits under `handoffs/*`", "the agent is not widened")
 
     def test_9_earlier_cross_report_is_kept_as_r_n_and_path_sharing_is_noted(self):
-        self.assert_in(TICKET_FLOW, "<branch>.<provider>.r<n>.md")
         self.assert_in(REFERENCE, "<branch>.<provider>.r<n>.md", "a branch named `<x>.<name>` shares that path")
 
     def test_9_launch_lines_never_put_prompt_text_inside_quotes_for_the_shell(self):
         """The agent file has backticked spans (`git commit`...): in a double-quoted argument the shell would run them."""
-        for path in (TICKET_FLOW, REFERENCE):
+        for path in (REFERENCE,):
             text = flat(path)
             self.assertIn("codex exec --sandbox read-only -", text)
             self.assertIn("sub-review-xprov.md <brief file> | codex exec", text)
@@ -81,9 +65,6 @@ class Wording(unittest.TestCase):
 
     def test_9_the_new_agent_file_is_named_as_new_in_the_docs(self):
         self.assert_in(REFERENCE, "`core/agents/sub-review-xprov.md` is a new agent file")
-
-    def test_9_no_policy_change_is_asked_for(self):
-        self.assert_in(TICKET_FLOW, "each one asks for my ok like any other command; nothing here widens the policy")
 
 
 class Repo(unittest.TestCase):

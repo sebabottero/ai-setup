@@ -504,76 +504,35 @@ class Wording(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.grill = flat(read("core", "skills", "grillme", "SKILL.md").split("\n## Closing", 1)[1])  # last section: it holds a code fence with ## lines
-        ticket = read("core", "skills", "ticket-flow", "SKILL.md")
-        cls.zero_a = flat(section(ticket, "## 0a"))
-        cls.gate1 = flat(section(ticket, "## ⛔ GATE 1"))
+        cls.ticket = read("core", "skills", "ticket-flow", "SKILL.md")
         cls.visual = read("core", "skills", "visual-guides", "SKILL.md")
 
-    def test_4_with_gate_view_html_grillme_and_ticket_flow_run_check_and_re_render_before_the_gate(self):
-        for name, text in (("grillme closing", self.grill), ("0a", self.zero_a), ("gate 1", self.gate1)):
-            for needle in ("gate_view", "--prefs", "--check", "re-render"):
-                self.assertIn(needle, text, f"{name} lacks {needle}")
+    def test_4_with_gate_view_html_grillme_runs_check_and_re_render_before_the_closing(self):
+        for needle in ("gate_view", "--prefs", "--check", "re-render"):
+            self.assertIn(needle, self.grill, f"grillme closing lacks {needle}")
 
     def test_4_a_failing_or_empty_prefs_read_means_md(self):
-        for name, text in (("grillme closing", self.grill), ("0a", self.zero_a), ("gate 1", self.gate1)):
-            self.assertIn("fails or prints nothing", text, name)
+        self.assertIn("fails or prints nothing", self.grill)
 
     def test_4_visual_guides_says_gates_check_freshness_with_check(self):
         self.assertIn("--check", section(self.visual, "## Gate pages"))
 
-    def test_5_with_gate_view_html_the_gate_message_is_at_most_3_lines_plus_open_path(self):
-        for name, text in (("grillme closing", self.grill), ("gate 1", self.gate1)):
-            self.assertIn("at most 3 lines", text, name)
-            self.assertIn("! open <absolute path to", text, name)
+    def test_5_with_gate_view_html_the_grillme_closing_is_at_most_3_lines_plus_open_path(self):
+        self.assertIn("at most 3 lines", self.grill)
+        self.assertIn("! open <absolute path to", self.grill)
         self.assertIn("criteria.html", self.grill)
-        self.assertIn("plan.html", self.gate1)
-        self.assertIn("! open <absolute path to criteria.html>", self.zero_a)
 
-    def test_5_gate_1_layout_has_verdict_questions_and_cross_review_or_critic_lines(self):
-        for needle in ("Single PR", "Risks / open questions", "answers in chat", "cross-provider review line",
-                       "also says the unresolved critic findings and extras are in `plan.html`"):
-            self.assertIn(needle, self.gate1)
+    def test_5_with_gate_view_md_no_html_is_written_and_the_closing_is_unchanged(self):
+        self.assertRegex(self.grill, r"gate_view[=` ]+md`?.{0,80}no `\.html` is written")
+        self.assertIn("unchanged", self.grill)
 
-    def test_5_with_gate_view_md_no_html_is_written_and_the_gate_is_unchanged(self):
-        for name, text in (("grillme closing", self.grill), ("0a", self.zero_a), ("gate 1", self.gate1)):
-            self.assertRegex(text, r"gate_view[=` ]+md`?.{0,80}no `\.html` is written", name)
-            self.assertIn("unchanged", text, name)
+    def test_ticket_flow_gates_have_no_html_view(self):
+        """ticket-flow dropped the HTML gate views: its gates are one chat message, whatever gate_view says."""
+        for needle in ("gate_view", "render_gate", "criteria.html", "plan.html", ".shown.md", "--mark-stale", "! open"):
+            self.assertNotIn(needle, self.ticket)
 
-    def test_6_0a_and_gate_1_reuse_a_fresh_page_mark_a_stale_one_and_never_re_render_it(self):
-        for name, text in (("0a", self.zero_a), ("gate 1", self.gate1)):
-            for needle in ("--check", "reuse", "--mark-stale", "never re-render", ".shown.md", "diff", "1:1"):
-                self.assertIn(needle, text, f"{name} lacks {needle}")
-            self.assertNotRegex(text, r"--check <(criteria|plan)\.md> \|\|", f"{name} still re-renders when --check fails")
-
-    def test_0a_and_gate_1_name_the_steps_heading_the_lint_reads(self):
-        ticket = flat(section(read("core", "skills", "ticket-flow", "SKILL.md"), "## 1 · Plan"))
-        self.assertRegex(ticket, r"numbered lines under a `## Steps` heading")
-
-    def test_0a_and_gate_1_say_what_to_show_when_the_shown_copy_is_missing(self):
-        for name, text in (("0a", self.zero_a), ("gate 1", self.gate1)):
-            self.assertRegex(text, r"`<page>\.shown\.md` (does not exist|is missing)", name)
-            self.assertIn("baseline is missing", text, name)
-            self.assertIn("git diff", text, name)
-
-    def test_6_the_gate_message_shows_the_md_diff_against_the_saved_copy(self):
-        for name, text in (("0a", self.zero_a), ("gate 1", self.gate1)):
-            self.assertRegex(text, r"diff <page>\.shown\.md <page>\.md|diff <(criteria|plan)\.shown\.md> <(criteria|plan)\.md>|diff [^ ]*\.shown\.md", name)
-            self.assertRegex(text, r"(copy|save).{0,80}\.shown\.md|\.shown\.md.{0,80}(copy|save)", name)
-
-    def test_2_gate_1_writes_plan_html_lints_it_only_when_just_written_and_falls_back_after_two_failures(self):
-        for needle in ("plan.html", "--lint", "just written", "visual-guides", "two", "render_gate.py <plan.md>", "visual summary failed"):
-            self.assertIn(needle, self.gate1)
-        self.assertRegex(self.gate1, r"never (on|for) a (reused|fresh)")
-        self.assertIn("at most 3 lines", self.gate1)
-
-    def test_2_the_plan_page_has_the_flow_map_and_only_the_matrix_and_before_after_the_plan_has(self):
-        for needle in ("Paso N", "touched", "matrix", "before/after"):
-            self.assertIn(needle, self.gate1)
-        self.assertRegex(self.gate1, r"only when the plan has")
-
-    def test_5_the_short_route_uses_criteria_html_only(self):
-        self.assertIn("criteria.html", self.zero_a)
-        self.assertRegex(self.zero_a, r"no `plan\.md`.{0,80}criteria\.html|criteria\.html.{0,80}no `plan\.md`")
+    def test_ticket_flow_still_names_the_steps_heading_the_lint_reads(self):
+        self.assertRegex(flat(section(self.ticket, "## 1 · Plan")), r"numbered lines under `## Steps`")
 
 
 if __name__ == "__main__":
