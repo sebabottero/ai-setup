@@ -268,6 +268,16 @@ def repo_on(branch):
     return os.path.realpath(path)
 
 
+def repo_with_default_on(branch):
+    """A repo whose default branch `main` exists (one commit) with `branch` checked out: what the merge gate needs, and
+    what a CI checkout (detached HEAD, no local main) does not give the repo that holds the tests."""
+    path = repo_on("main")
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "-C", path, *ident, "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    subprocess.run(["git", "-C", path, "checkout", "-q", "-b", branch], check=True)
+    return path
+
+
 class AutonomousDenies(Env):
     """With the marker, these still deny (criterion 6)."""
 
@@ -316,10 +326,12 @@ class AutonomousDenies(Env):
         self.denies(["gh secret set X", "gh secret list", "gh auth token", "gh auth status", "gh auth login"])
 
     def test_a_merge_with_no_review_report(self):
+        self.merge_repo = repo_with_default_on("ai/x")
+        self.addCleanup(shutil.rmtree, self.merge_repo, True)
         info = {"headRefName": "ai/x", "headRefOid": "a" * 40, "baseRefName": "main"}
         with mock.patch.object(guard, "gh_pr_info", return_value=info):
-            self.assertEqual(self.decision("gh pr merge 3", policy=self.policy), "deny")
-            self.assertEqual(self.decision("gh pr merge 3", policy=self.policy, on=False), "deny")  # the existing gate
+            self.assertEqual(self.decision("gh pr merge 3", policy=self.policy, cwd=self.merge_repo), "deny")
+            self.assertEqual(self.decision("gh pr merge 3", policy=self.policy, cwd=self.merge_repo, on=False), "deny")  # the existing gate
 
     def test_a_merge_the_gate_could_not_check(self):
         with mock.patch.object(guard, "gh_pr_info", return_value=None):
@@ -446,6 +458,12 @@ class GhApiMutations(Env):
 
 class KeysWithVariablesAndGlobs(Env):
     def test_home_spellings_and_globs_deny(self):
+        home = os.path.join(self.tmp, "home")
+        for d in ("keys", "notes", "repos"):
+            os.makedirs(os.path.join(home, "Dev", d))
+        patcher = mock.patch.dict(os.environ, {"HOME": home})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         policy = dict(POLICY, dev_root="~/Dev")
         for c in ["cat $HOME/Dev/keys/x", 'cat "$HOME/Dev/keys/x"', "cat ${HOME}/Dev/keys/x", "cat ~/Dev/ke*/x", "cat ~/Dev/k?ys/x", "cat ~/Dev/*/x",
                   "cd ~/Dev && cat keys/x", "cd ~/Dev && cat k*/x"]:
@@ -541,6 +559,11 @@ class OneCiBudget(Env):
     """gh pr view + gh pr checks share ONE budget of CI_TIMEOUT seconds per decision, and a PR is checked once."""
     INFO = {"headRefName": "ai/x", "headRefOid": "a" * 40, "baseRefName": "main"}
 
+    def setUp(self):
+        super().setUp()
+        self.feature = repo_with_default_on("ai/x")
+        self.addCleanup(shutil.rmtree, self.feature, True)
+
     def run_line(self, command, per_call, checks=0):
         clock, calls = [1000.0], []
 
@@ -558,7 +581,7 @@ class OneCiBudget(Env):
         found = ("ask", "'ai/x' has a review report, verdict PASS [report: r.md]: confirm the merge", "gh pr merge*")
         with mock.patch.object(guard.time, "monotonic", side_effect=lambda: clock[0]), mock.patch.object(guard.subprocess, "run", side_effect=fake), \
                 mock.patch.object(guard, "check_report", return_value=found):
-            decision, why = self.judge(command)
+            decision, why = self.judge(command, cwd=self.feature)
         return decision, why, calls, clock[0] - 1000.0
 
     def test_four_merges_with_a_slow_gh_stay_under_the_hook_timeout(self):
@@ -592,7 +615,7 @@ class OneCiBudget(Env):
 
         found = ("ask", "'ai/x' has a review report, verdict PASS [report: r.md]: confirm the merge", "gh pr merge*")
         with mock.patch.object(guard.subprocess, "run", side_effect=fake), mock.patch.object(guard, "check_report", return_value=found):
-            self.assertEqual(self.decision("gh pr merge 3", on=False), "ask")
+            self.assertEqual(self.decision("gh pr merge 3", on=False, cwd=self.feature), "ask")
         self.assertEqual(seen, [5])
 
 
@@ -664,6 +687,11 @@ class GuardFilesStayAsk(Env):
 class MergeNeedsGreenCI(Env):
     INFO = {"headRefName": "ai/x", "headRefOid": "a" * 40, "baseRefName": "main"}
 
+    def setUp(self):
+        super().setUp()
+        self.feature = repo_with_default_on("ai/x")
+        self.addCleanup(shutil.rmtree, self.feature, True)
+
     def gate(self, report_verdict="PASS", checks=0, command="gh pr merge 3", on=True):
         seen = []
 
@@ -678,7 +706,7 @@ class MergeNeedsGreenCI(Env):
         found = ("ask", f"'ai/x' has a review report, verdict {report_verdict} [report: r.md]: confirm the merge", "gh pr merge*")
         with mock.patch.object(guard, "gh_pr_info", return_value=self.INFO), mock.patch.object(guard, "check_report", return_value=found), \
                 mock.patch.object(guard.subprocess, "run", side_effect=run):
-            return self.decision(command, on=on), seen
+            return self.decision(command, on=on, cwd=self.feature), seen
 
     def test_green_ci_and_a_pass_report_merge(self):
         decision, seen = self.gate()
