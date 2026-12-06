@@ -1074,11 +1074,13 @@ BODY_UNSAFE = re.compile(r"""[()"'\\`$]""")
 def strip_body_substitution(command):
     """The command with `"$(cat <<'EOF'` ... `EOF` + newline + `)"` (the body of `gh pr create|comment`, written as a heredoc inside a
     command substitution) replaced by `x`: a quoted delimiter keeps the body plain text, and cat only prints it. Cut only when the
-    whole command is that one `gh pr create|comment` line (one simple command: no `; & | < >` outside quotes before the substitution), the substitution is the value of --body / -b / --title / -t, there is no
-    other heredoc, the body has none of `( ) " ' \\` backtick `$` (macOS bash 3.2 ends `$(` at the first `)` of the body and then runs
-    the lines that follow) and no control character but a tab, the FIRST line equal to `EOF` ends the body, the next line starts
-    with `)"`, and the text before and after is plain shell (`_plain_shell`: no comment, `$'..'`, odd quote). The rest is judged as
-    before (flags, -R, taint, rm, secrets). Anything else, a `git commit -m "$(cat <<'EOF'` included, comes back unchanged."""
+    whole command is that one `gh pr create|comment` line (one simple command: no `; & | < >` outside quotes before the substitution), the
+    substitution is the value of --body / -b / --title / -t, there is no other heredoc, the body has none of `( ) " ' \\` backtick `$`
+    (macOS bash 3.2 ends `$(` at the first `)` of the body and then runs the lines that follow) and no control character but a tab, the
+    FIRST line equal to `EOF` ends the body, the next line starts with `)"`, the text before is plain shell (`_plain_shell`: no comment,
+    `$'..'`, odd quote), and NOTHING but spaces, tabs and newlines follows `)"` (no pipe, `;`, `&`, redirection or second command). The
+    result is the prefix + `x`, judged as before (flags, -R, taint, rm, secrets). Anything else, a `git commit -m "$(cat <<'EOF'` included,
+    comes back unchanged."""
     if command.count("<<") != 1 or any((c < " " and c not in "\n\t") or c == "\x7f" for c in command):
         return command
     lines = command.split("\n")
@@ -1091,9 +1093,9 @@ def strip_body_substitution(command):
         return command
     prefix, rest = match.group(1), "\n".join([lines[end + 1][2:], *lines[end + 2:]])
     outside = _plain_shell(prefix)
-    if outside is None or re.search(r"[;&|<>\n]", outside) or _plain_shell(rest) is None:
-        return command  # the prefix must be ONE simple command: after `&&`, `;`, `|`, `&` another command could take -t / -b and run the body
-    return prefix + "x" + rest
+    if outside is None or re.search(r"[;&|<>\n]", outside) or rest.strip(" \t\n"):
+        return command  # the prefix must be ONE simple command (after `&&`, `;`, `|`, `&` another command could take -t / -b and run the body) and nothing may follow `)"`
+    return prefix + "x"
 
 
 def bash(command, policy, cwd=None, depth=0, start=None):

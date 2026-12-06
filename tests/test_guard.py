@@ -2219,7 +2219,9 @@ class GhPrOnAiBranch(unittest.TestCase):
             for head in ["gh pr create --title t --body", "gh pr comment 3 --body", "gh pr create --fill --body", "gh pr comment 3 -b"]:
                 self.assertEqual(self.d(self.pr(body, head)), "allow", repr(self.pr(body, head)))
         self.assertEqual(self.d(self.pr("line", tail="\n)\"\n")), "allow")
-        self.assertEqual(self.d(self.pr("line", tail="\n)\" 2>&1 | tail -1")), "allow")
+        self.assertEqual(self.d(self.pr("line", tail="\n)\"\n\n \t\n")), "allow")  # only whitespace may follow the closing )"
+        # was allow: criteria C1 says no pipe, `;`, `&` or extra command after the heredoc, so a trailer now asks (see the trailers test)
+        self.assertEqual(self.d(self.pr("line", tail="\n)\" 2>&1 | tail -1")), "ask")
 
     def test_heredoc_body_inside_a_substitution_goes_outside_the_sandbox_too(self):
         for c in [self.pr("line one"), self.pr("line one", "gh pr comment 3 --body")]:
@@ -2228,7 +2230,10 @@ class GhPrOnAiBranch(unittest.TestCase):
 
     def test_the_cut_is_a_single_x_so_the_flags_are_still_judged(self):
         self.assertEqual(guard.strip_body_substitution(self.pr("line one")), "gh pr create --title t --body x")
-        self.assertEqual(guard.strip_body_substitution(self.pr("line one", tail="\n)\" 2>&1 | tail -1")), "gh pr create --title t --body x 2>&1 | tail -1")
+        for tail in ["\n)\"", "\n)\"\n", "\n)\" \t\n\n"]:
+            self.assertEqual(guard.strip_body_substitution(self.pr("line one", tail=tail)).rstrip(), "gh pr create --title t --body x")
+        c = self.pr("line one", tail="\n)\" 2>&1 | tail -1")
+        self.assertEqual(guard.strip_body_substitution(c), c)
         for c in [self.pr("a", "gh pr create -R evil/x --body"), self.pr("a", "gh pr create --fill --web --body"),
                   self.pr("a", "GH_REPO=evil/x gh pr create --body"), self.pr("a", "gh pr create -H main --body"), self.pr("a", "gh pr comment 3 -R evil/x --body")]:
             self.assertEqual(self.d(c), "ask", c)
@@ -2260,6 +2265,16 @@ class GhPrOnAiBranch(unittest.TestCase):
                 "gh issue create --body \"$(cat <<'EOF'\nline\nEOF\n)\"", "gh pr review 3 --body \"$(cat <<'EOF'\nline\nEOF\n)\"",
                 "gh pr comment --body \"$(cat <<'EOF'\nline\nEOF\n)\"", "gh pr comment 3 --edit-last --body \"$(cat <<'EOF'\nline\nEOF\n)\""]:
             self.assertEqual(self.d(c), "ask", repr(c))
+
+    def test_nothing_but_whitespace_may_follow_the_closing_quote(self):
+        # criteria C1: no pipe, `;`, `&` or extra command on the heredoc line or after it
+        for trailer in ["; ls", " && ls", " | cat", " &", " || true", "\nls", " && git push -u origin ai/x", ";ls", " 2>&1", " > f", " # c", "\n# c",
+                        " x", "\n git push -u origin ai/x", "\n\nls"]:
+            c = self.pr("line", tail="\n)\"" + trailer)
+            self.assertEqual(guard.strip_body_substitution(c), c, repr(c))
+            self.assertEqual(self.d(c), "ask", repr(c))
+            with mock.patch.object(guard, "gh_pr_info", return_value=self.HEAD):
+                self.assertEqual(guard.decide({"tool": "bash", "command": c, "cwd": self.repo, "unsandboxed": True}, self.policy)[0], "ask", repr(c))
 
     def test_a_chained_command_before_the_heredoc_is_not_cut(self):
         # the body is text only for gh; after `&&`, `;`, `|`, `&`, `||` or a newline another command takes -t / -b / --title / --body and runs it
