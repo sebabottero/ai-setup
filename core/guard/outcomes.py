@@ -134,3 +134,107 @@ def current_session(cwd):
             return f.read().strip() or None
     except (OSError, TypeError):
         return None
+
+
+# --- the "Sin vos" summary of autonomous mode ----------------------------------------------------------------------------
+# While the marker exists the guard writes an `auto` line for every ask it let through, and the agent appends the decisions it
+# took alone to <dev_root>/logs/decisions/<session_id>.md. The Stop hook prints both once, again only when something is new.
+MAX_ROWS = 5
+KINDS = [(r"\bgh pr merge\b|\bgit merge\b", "merge", "merges"), (r"\bgit rebase\b", "rebase", "rebases"),
+         (r"\bgit push\b.*\bai/", "push ai/*", "push ai/*"), (r"\bgit push\b", "push", "push"),
+         (r"\bgh (?:pr|issue) comment\b", "comment", "comments"), (r"\bgit reset\b", "reset", "resets"), (r"\brm\b", "rm", "rm")]
+ICONS = {"HIGH": "🔴", "MEDIUM": "🟡"}
+
+
+def _seen_file(session):
+    import guard
+    base, sid = sessions_dir(), guard._session_id(session)
+    return os.path.join(base, sid, "summary-seen") if base and sid else None
+
+
+def _read_seen(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        return {"ts": str(data.get("ts", "")), "n": int(data.get("n", 0)), "d": int(data.get("d", 0))}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {"ts": "", "n": 0, "d": 0}
+
+
+def _auto_lines(session, actions_path):
+    """[(time, RISK, rule, command)] of this session's `auto` lines in the current actions log."""
+    found = []
+    try:
+        with open(actions_path) as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) >= 6 and parts[1] == session and parts[3] == "auto":
+                    found.append((parts[0], parts[2], parts[4], parts[5]))
+    except OSError:
+        pass
+    return found
+
+
+def _kind(rule, text):
+    for pattern, one, many in KINDS:
+        if re.search(pattern, text):
+            return one, many
+    return ("protected", "protected") if rule == "protected_paths" else ("other", "other")
+
+
+def _rows(lines):
+    groups = {}
+    for _, risk, rule, text in lines:
+        one, many = _kind(rule, text)
+        group = groups.setdefault((risk, one, many), [0, []])
+        group[0] += 1
+        pr = re.search(r"\bgh pr merge\s+#?(\d+)", text)
+        if pr:
+            group[1].append(int(pr.group(1)))
+    rows = []
+    for (risk, one, many), (count, prs) in groups.items():
+        numbers = sorted(set(prs))
+        shown = ""
+        if numbers:
+            contiguous = numbers[-1] - numbers[0] + 1 == len(numbers)
+            shown = f" (#{numbers[0]}–#{numbers[-1]})" if contiguous and len(numbers) > 1 else " (" + ", ".join(f"#{n}" for n in numbers) + ")"
+        rows.append((risk != "HIGH", -count, f"{ICONS.get(risk, '🟢')} {count} {one if count == 1 else many}{shown}"))
+    rows = [r[2] for r in sorted(rows, key=lambda r: r[:2])]  # HIGH first, the biggest group first; a stable sort keeps the rest in order
+    return rows if len(rows) <= MAX_ROWS else rows[:MAX_ROWS - 1] + [f"+{len(rows) - MAX_ROWS + 1} más"]
+
+
+def _table(title, header, rows):
+    return "\n".join([title, f"| {header} |", "|---|"] + [f"| {r} |" for r in rows])
+
+
+def summary(session, decisions_path, actions_path, force=False):
+    """The Spanish "Sin vos" block (the decisions the agent took alone, the actions the guard let through unasked, and the paths of
+    the full files), or None when nothing is new since the last one (force: whenever there is anything). Remembers what it showed."""
+    lines = _auto_lines(session, actions_path)
+    try:
+        with open(decisions_path) as f:
+            decisions = [l.strip().lstrip("-* ").strip() for l in f if l.strip()]
+    except OSError:
+        decisions = []
+    seen_path = _seen_file(session)
+    seen = _read_seen(seen_path) if seen_path else {"ts": "", "n": 0, "d": 0}
+    last = max((l[0] for l in lines), default="")
+    at_last = sum(l[0] == seen["ts"] for l in lines)
+    new = any(l[0] > seen["ts"] for l in lines) or at_last > seen["n"] or len(decisions) > seen["d"]
+    if not (lines or decisions) or not (new or force):
+        return None
+    parts = ["Sin vos: lo que decidí y ejecuté sin preguntarte"]
+    if decisions:
+        parts.append(_table(f"Decisiones (últimas {min(len(decisions), MAX_ROWS)} de {len(decisions)})", "qué · por qué · cómo deshacer",
+                            [d[:200] for d in decisions[-MAX_ROWS:]]))
+    if lines:
+        parts.append(_table(f"Acciones sin preguntar ({len(lines)})", "acción", _rows(lines)))
+    parts.append(f"Archivos completos: decisiones {decisions_path} · acciones {actions_path}")
+    if seen_path:
+        try:
+            os.makedirs(os.path.dirname(seen_path), exist_ok=True)
+            with open(seen_path, "w") as f:
+                json.dump({"ts": last, "n": sum(l[0] == last for l in lines), "d": len(decisions)}, f)
+        except OSError:
+            pass  # without the state the block repeats: noisy, never wrong
+    return "\n\n".join(parts)

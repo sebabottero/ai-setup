@@ -49,6 +49,11 @@
 - If something is still blocked by the sandbox (a write to `~/.claude`, the regeneration of `build/AGENTS.md`), do not
   retry and do not interrupt me per step: keep working, collect every blocked command and give them to me at the end
   of the task in ONE copyable block, each with a `! ` prefix. After `claude mcp add`, remind me to restart the session.
+- Autonomous mode (Claude Code, opt-in): a prompt that starts with `/autonomo` makes the guard answer its own asks until `/autonomo off`;
+  the hook tells you when it is on. While it is on this overrides "Limits" and "stop only at the gates" above: keep working, and for each
+  decision I would have been asked about (scope, design, conflict resolution, deferring a review finding) append one line
+  `what · why · how to undo` to `{{DEV}}/logs/decisions/<session_id>.md`. Secrets, force pushes, pushes to main, deleting
+  branches / tags / repos, `gh secret` / `gh auth` and merges without a PASS report and green CI stay denied. A Stop hook prints "Sin vos".
 - Start with the lowest-cost model that does the job dependably; reserve high effort for hard diagnoses.
 
 ## Tools: choose in this order

@@ -486,6 +486,8 @@ def install_claude(agents_md):
     for event, matcher in (("PostToolUse", "Bash|mcp__.*"), ("PostToolUseFailure", "Bash|mcp__.*"), ("SessionEnd", None), ("SessionStart", None)):
         add_hook(settings, event, matcher, "ask_outcome.py", 5)  # records how a guard ask ended (approved / declined) in actions.log
     add_hook(settings, "UserPromptSubmit", None, "context_notice.py", 5)  # informational context-size notice
+    add_hook(settings, "UserPromptSubmit", None, "autonomous_mode.py", 5)  # `/autonomo` as the first word of the user's prompt: opt-in autonomous mode
+    add_hook(settings, "Stop", None, "autonomous_summary.py", 5)  # autonomous mode: the "Sin vos" summary
     add_hook(settings, "SessionStart", None, "tune_notice.py", 5)  # informational: /insights data is old, offer tune-setup
 
     # OS sandbox for Bash, from the composed policy: the wall the regex guard cannot be
