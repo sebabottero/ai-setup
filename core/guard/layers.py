@@ -92,23 +92,12 @@ def read_policy(root, layer):
         return json.load(f)
 
 
-PREFERENCES = {"gate_view": "md", "lang": "en"}  # defaults; a layer's policy.json overrides them (first layer wins)
-GATE_VIEWS = ("md", "html")
-
-
-def unknown_gate_view(policy):
-    """True when the policy gives a gate_view that is not md or html once lowercased (a typo, null, a number)."""
-    if "gate_view" not in policy:
-        return False
-    given = policy["gate_view"]
-    return not (isinstance(given, str) and given.lower() in GATE_VIEWS)
+PREFERENCES = {"lang": "en"}  # defaults; a layer's policy.json overrides them (first layer wins)
 
 
 def preferences(policy):
-    """The user's preferences from a composed policy, with the defaults filled in. gate_view is lowercased; an unknown value is md."""
-    prefs = {key: policy.get(key, default) for key, default in PREFERENCES.items()}
-    prefs["gate_view"] = PREFERENCES["gate_view"] if unknown_gate_view(policy) else prefs["gate_view"].lower()
-    return prefs
+    """The user's preferences from a composed policy, with the defaults filled in."""
+    return {key: policy.get(key, default) for key, default in PREFERENCES.items()}
 
 
 def compose_policy(root, layers):

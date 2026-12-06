@@ -11,7 +11,7 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
                                + critic (high tier)      bug: failing test first               leaf-verify ‖ sub-review   (4 re-review if changed)
 |<------- strong model ------->|  switch offer |<-------------------- balanced model -------------------->|
 ```
-`‖` = in parallel, in the same turn. At most 2 review rounds per stage: a 3rd round is asked at the next gate.
+`‖` = in parallel, in the same turn. At most 2 review rounds per stage, counted separately: a 3rd round is asked at the next gate.
 
 ## Checklist (both modes)
 1. `<dev root>/handoffs/<ticket>/criteria.md` exists. If not, stop and offer `grillme`, which writes it there (lite: ask it for the short form, Goal + 1-3 criteria); then start again at step 1.
@@ -24,7 +24,7 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
 8. Stage 4: re-review only if the commit differs from the reviewed tree (or the tier is high); then clean up the worktree you created.
 
 ## Modes: full and lite
-`lite` runs only when I ask for it (`ticket-flow lite <ticket>`). For a change that fits the repo's `AGENTS.md` "Risk tiers" low tier (a style fix, a typo), propose lite and wait for my one-line OK. Anything else is full.
+`lite` runs only when I ask for it (`ticket-flow lite <ticket>`). For a change that fits the repo's `AGENTS.md` "Risk tiers" low tier (a style fix, a typo), propose lite and wait for my one-line OK. Anything else is full, and a high-tier ticket is always full, even if I ask for lite (say so at Gate 1).
 
 | Step | lite | full |
 |---|---|---|
@@ -48,7 +48,7 @@ Never skipped in either mode: written criteria before code, the allowlist, one w
 - **Missing capability:** with no subagents, do the reading or the review yourself and write "no subagent: <stage>" in the receipt; with no tracker connector, ask me to paste the ticket. Never invent context.
 
 ## Models: strong to plan, balanced to execute (full only)
-Stages 0-1 run on the strong model. After my OK at Gate 1, offer a switch to the balanced model: write `<dev root>/handoffs/<ticket>/handoff.md` with the `session-handoff` skill (ticket, worktree, branch, base, allowlist and out of scope, paths of `criteria.md`, `plan.md` and `plan-critic.md`, the slice, next stage = 2 · Build), then one message: its path, `/clear`, `/model` (or the OpenCode model picker), and one copy-paste prompt that resumes at stage 2. I run `/clear` and the switch; "keep" goes straight to stage 2.
+Stages 0-1 run on the strong model. After my OK at Gate 1, offer a switch to the balanced model: write `<dev root>/handoffs/<ticket>/handoff.md` with the `session-handoff` skill (ticket, worktree, branch, base, allowlist and out of scope, paths of `criteria.md`, `plan.md` and `plan-critic.md`, the slice, next stage = 2 · Build), then one message: its path, `/clear`, `/model` (or the OpenCode model picker), and one copy-paste prompt that resumes at stage 2 and first runs `python3 -I {{AI_SETUP}}/core/guard/run_json.py update <ticket> --session auto`. I run `/clear` and the switch; "keep" goes straight to stage 2.
 No offer when you are already on the balanced model, unsure which model you are on (read your own model name from your context; never guess it), or the tool has no model switch.
 
 ## Run record (full only)
@@ -112,22 +112,23 @@ goal, the contract's allowlist (reject what falls outside), out of scope, how to
 - `sub-review` on the diff against `criteria.md` and, in full, `plan.md` (and the `pr-review-ticket` skill if there is a ticket). Its report goes through
   `python3 -I {{AI_SETUP}}/core/guard/review_report.py` to `<dev root>/reviews/<repo>/<branch>.md` (`header` keeps earlier rounds as `.r<N>.md`); its brief gives the exact `review_report.py log --dir <worktree> --stage 3` command so the round is logged.
   The report's `Tree:` is the reviewed working tree: if the commit has the same tree, the merge gate already takes it as fresh.
-- If something fails: back to the writer, fix and verify again. **At most 2 rounds (stages 3 and 4).** After each round run `python3 -I {{AI_SETUP}}/core/guard/review_report.py rounds --dir <worktree> --stage <3|4>`: if the branch still has `blocking` or `major` findings after 2 review rounds (`stop=yes`), do not start round 3; ask me at the next gate, showing the open findings.
+- If something fails: back to the writer, fix and verify again. **At most 2 rounds per stage, counted separately.** After each round run `python3 -I {{AI_SETUP}}/core/guard/review_report.py rounds --dir <worktree> --stage <3|4>`: if the branch still has `blocking` or `major` findings after 2 review rounds (`stop=yes`), do not start round 3; ask me at the next gate, showing the open findings.
 
 ## ⛔ GATE 2: handover
 A single message with:
 1. **Receipt:** changes made · commands run · their outcome · failures · open doubts.
 2. Acceptance criteria: ✅ / 🟡 / ❌ with evidence.
-3. Draft PR description. Before drafting, read the repo's PR template (`.github/pull_request_template.md`) and fill every section; if none exists, use the format of earlier PRs. Use your writing skill if you have one.
+3. Draft PR description. Before drafting, read the repo's PR template (`.github/pull_request_template.md`) and fill every section; if none exists, use the format of earlier PRs. Use your writing skill if you have one (lite: simple PR description, no tracker).
 4. Pending items and extras found, split into "in scope" and "extras".
-5. What you need from me: commit + push + PR + tracker (the config will ask for OK on each).
+5. What you need from me: commit + push + PR + tracker (the config will ask for OK on each; lite: simple PR description, no tracker).
 
 After the OK: commit on the ticket branch or the one I name, push, PR (body from the PR template, every section filled). Then stage 4.
 
 ## 4 · Post-PR re-review (only when needed)
 Compare `git rev-parse HEAD^{tree}` with the `Tree:` line of `<dev root>/reviews/<repo>/<branch>.md`.
-- **Same tree** (nothing changed after the stage 3 review) and not high tier: no re-review; the stage 3 report stands. Say so in the receipt.
-- **Different tree (either mode), or high tier:** run `sub-review` on the committed change against `criteria.md` (only slice K's criteria with `## Slices`). Its brief carries only the commit, the path to `criteria.md`, the report path, "slice K" when there are slices, and the exact `review_report.py log --dir <worktree> --stage 4` command; no summary of what was built or passed. `header` keeps the stage 3 report as `<branch>.r<N>.md`.
+- **Same tree** (nothing changed after the stage 3 review, with a report that has a `Tree:` line) and not high tier: no re-review; the stage 3 report stands. Say so in the receipt.
+- **Different tree (either mode), or high tier:** a missing report, or one with no `Tree:` line (the degraded route), counts as a different tree.
+  Run `sub-review` on the committed change against `criteria.md` (only slice K's criteria with `## Slices`). Its brief carries only the commit, the path to `criteria.md`, the report path, "slice K" when there are slices, and the exact `review_report.py log --dir <worktree> --stage 4` command; no summary of what was built or passed. `header` keeps the stage 3 report as `<branch>.r<N>.md`.
   - blocking or major: stop and show it; nothing is fixed or pushed on its own. I decide whether a fix commit goes in the same PR (the one exception to "no intermediate commits"); then this stage runs again on the new commit, within the 2-round cap.
   - Otherwise ask my OK at a follow-up Gate 2 message to post the result as a PR comment with `gh pr comment`, only after my OK (lite: no comment). Nits go in that comment and do not block.
 - The worktree stays until stage 4 is done. Then, if you created the worktree, delete it (leave alone any worktree a workspace manager created). If a scope was added, first give me `! python3 -I {{AI_SETUP}}/core/guard/scope.py clear <worktree>` to run (an unused scope also expires by itself).

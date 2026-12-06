@@ -22,7 +22,8 @@ class PostPrReview(unittest.TestCase):
     def test_0_runs_only_when_the_tree_changed_or_the_tier_is_high(self):
         self.assert_all(
             "4 · post-pr re-review (only when needed)", "git rev-parse head^{tree}", "`tree:` line of `<dev root>/reviews/<repo>/<branch>.md`",
-            "**same tree** (nothing changed after the stage 3 review) and not high tier: no re-review; the stage 3 report stands",
+            "**same tree** (nothing changed after the stage 3 review, with a report that has a `tree:` line) and not high tier: no re-review; the stage 3 report stands",
+        "a missing report, or one with no `tree:` line (the degraded route), counts as a different tree",
             "**different tree (either mode), or high tier:**",
         )
 

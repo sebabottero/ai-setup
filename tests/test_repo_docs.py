@@ -107,7 +107,7 @@ class Criterion7DocsStageWording(unittest.TestCase):
 
     def test_visual_guides_documents_the_declaration_and_precedence(self):
         text = read(VG)
-        section = text[text.index("## Human docs in a repo"):text.index("## Gate pages")]
+        section = text[text.index("## Human docs in a repo"):text.index("## Before handing it over")]
         for word in ("Human docs: html", "English", "repo-doc", "every other", "plain line", "printed line"):
             self.assertIn(word, section)
 
