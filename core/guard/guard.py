@@ -1367,7 +1367,7 @@ def judge(event, policy):
 
 
 # --- autonomous mode (Claude Code) ---------------------------------------------------------------------------------------
-# `/autonomo` as the first word of the user's own prompt makes the UserPromptSubmit hook write a marker file; while it exists
+# `autopilot:` as the first word of the user's own prompt makes the UserPromptSubmit hook write a marker file; while it exists
 # every ask becomes an allow, logged as `auto`, except the deny list below. No tool call can touch the marker: the OS sandbox
 # is the wall for Bash, this text check is the seatbelt (obfuscated commands get through: see KnownGaps in the tests).
 MARKER_TTL = 24 * 3600  # an older marker counts as off (a forgotten one must not outlive --resume)
@@ -1401,7 +1401,7 @@ class Budget:
 
 
 BUDGET = None  # set by decide() while the marker exists
-MARKER_WHY = "autonomous mode state (~/.ai-setup) is written only by the /autonomo prompt hook, never by a tool call"
+MARKER_WHY = "autonomous mode state (~/.ai-setup) is written only by the `autopilot:` prompt hook, never by a tool call"
 
 
 def _session_id(session):
