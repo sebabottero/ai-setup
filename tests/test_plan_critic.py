@@ -26,10 +26,10 @@ class PlanCritic(unittest.TestCase):
             "a step with no criterion is extra scope", "list it under \"extras\" in the gate 1 summary",
         )
 
-    def test_2_critic_runs_on_full_route_one_round_before_gate_1(self):
+    def test_2_critic_runs_on_full_route_high_tier_one_round_before_gate_1(self):
         self.assert_in(
             TICKET_FLOW,
-            "**plan critic.** full route only. before gate 1, one `sub-review` (read-only, one round) attacks `plan.md`",
+            "**plan critic (full, high tier or when i ask).** one `sub-review` (read-only, one round) attacks `plan.md`",
         )
 
     def test_3_critic_returns_findings_and_writes_no_report(self):
@@ -42,8 +42,7 @@ class PlanCritic(unittest.TestCase):
     def test_4_fixes_stay_inside_contract_and_criteria(self):
         self.assert_in(
             TICKET_FLOW,
-            "only inside the 0a contract and `criteria.md`; a fix that would change either is unresolved",
-            "gate 1 mentions the critic only for unresolved findings",
+            "inside the contract and `criteria.md`; a fix that would change either is unresolved and goes to gate 1",
         )
 
     def test_4b_orchestrator_always_saves_critic_findings(self):
