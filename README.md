@@ -53,7 +53,7 @@ Eight layers of a harness, with an honest status. `done` means the evidence exis
 | Knowledge | Handoffs, per-repo `AGENTS.md`, mistakes become rules | done | [`core/skills/session-handoff/SKILL.md`](core/skills/session-handoff/SKILL.md) |
 | Recovery | Backup of the setup; install backs up what it replaces | partial | [`backup.sh`](backup.sh) |
 
-**Opt-in autonomous mode (Claude Code).** Type `/autonomo` and the guard answers its own asks (logged as `auto`); secrets, force pushes, pushes to `main`, deletes and unreviewed merges stay denied, and a "Sin vos" summary lists what it decided alone. See [Reference](docs/REFERENCE.md#autonomous-mode).
+**Opt-in autonomous mode (Claude Code).** Start a message with `autopilot:` and the guard answers its own asks (logged as `auto`); secrets, force pushes, pushes to `main`, deletes and unreviewed merges stay denied, and a "Sin vos" summary lists what it decided alone. See [Reference](docs/REFERENCE.md#autonomous-mode).
 
 **Measured, not promised.** From the author's logs, a snapshot taken 2026-11-23 (re-running the commands gives newer numbers): 4 clean branches needed 1.75 review rounds to PASS on average, and 1528 of 11675 guard decisions were asks in 30 days. The commands to get your own numbers are in [Reference](docs/REFERENCE.md#measure-it).
 

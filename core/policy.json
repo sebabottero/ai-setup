@@ -118,7 +118,7 @@
     "~/.config/opencode/opencode.json",
     "~/.config/opencode/plugins/*"
   ],
-  "_autonomous": "Claude Code opt-in autonomous mode (/autonomo). The deny set is built into core/guard/guard.py (force pushes, pushes to main/master, deleting branches/tags/repos, gh secret / gh auth, <dev_root>/keys, merges without a PASS report and green CI); a layer only ADDS here: deny_commands (globs on one simple command) and deny_dev_dirs (folders of dev_root).",
+  "_autonomous": "Claude Code opt-in autonomous mode (autopilot:). The deny set is built into core/guard/guard.py (force pushes, pushes to main/master, deleting branches/tags/repos, gh secret / gh auth, <dev_root>/keys, merges without a PASS report and green CI); a layer only ADDS here: deny_commands (globs on one simple command) and deny_dev_dirs (folders of dev_root).",
   "autonomous": {
     "deny_commands": [],
     "deny_dev_dirs": []

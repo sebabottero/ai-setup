@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Claude Code UserPromptSubmit hook: `/autonomo` as the FIRST word of the user's own prompt turns autonomous mode on for the
-session (writes <sessions_dir>/<session_id>/autonomous), `/autonomo off` turns it off. Anything else, like a hand-back from a
+"""Claude Code UserPromptSubmit hook: `autopilot:` as the FIRST word of the user's own prompt turns autonomous mode on for the
+session (writes <sessions_dir>/<session_id>/autonomous), `autopilot: off` turns it off. Anything else, like a hand-back from a
 subagent (`<agent-message ...>`), a pasted log or a quoted command, never enables it. While the mode is on, every prompt re-tells
 the agent where to log its decisions. Never blocks. Installed as a symlink, so it finds core/ in the repo."""
 import datetime, json, os, sys
@@ -10,9 +10,9 @@ sys.path.insert(0, os.path.join(ROOT, "core", "guard"))
 
 
 def command(prompt):
-    """'on' / 'off' when the first word of the prompt is /autonomo (arguments after `off` are ignored), else None."""
+    """'on' / 'off' when the first word of the prompt is exactly `autopilot:`, case-sensitive (off = the second word is `off`; later words are ignored), else None."""
     words = (prompt or "").split()
-    if words[:1] != ["/autonomo"]:
+    if words[:1] != ["autopilot:"]:
         return None
     return "off" if words[1:2] == ["off"] else "on"
 
@@ -26,11 +26,11 @@ def context(text, notice=None):
 
 
 def mode_on(decisions):
-    return (f"Autonomous mode is ON for this session (the user typed /autonomo): the guard answers its own asks, so do not stop to ask at "
+    return (f"Autonomous mode is ON for this session (the user typed autopilot:): the guard answers its own asks, so do not stop to ask at "
             f"the gates; it still denies secrets, force pushes, pushes to main, deleting branches/tags/repos, gh secret / gh auth, merges "
             f"without a PASS review report and green CI. Mode ON overrides the Limits and 'stop only at the gates' of AGENTS.md. "
             f"For every decision the user would have been asked about (scope, design, conflict resolution, deferring a review finding) "
-            f"append one line `what · why · how to undo` to {decisions}. `/autonomo off` turns the mode off.")
+            f"append one line `what · why · how to undo` to {decisions}. `autopilot: off` turns the mode off.")
 
 
 def enable(path):
@@ -57,7 +57,7 @@ def main():
     decisions = guard.decisions_path(session)
     if asked == "on":
         enable(path)
-        print(json.dumps(context(mode_on(decisions), f"Modo autónomo activado. Resumen al parar y en {decisions}. `/autonomo off` lo apaga.")))
+        print(json.dumps(context(mode_on(decisions), f"Modo autónomo activado. Resumen al parar y en {decisions}. `autopilot: off` lo apaga.")))
     elif asked == "off" and guard.autonomous_on(session):
         final = outcomes.summary(session, decisions, guard.actions_log_path(), force=True)
         os.remove(path)

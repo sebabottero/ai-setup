@@ -1,4 +1,4 @@
-"""Autonomous mode (Claude Code): the `/autonomo` marker, the guard that turns asks into `auto`, and the "Sin vos" summary."""
+"""Autonomous mode (Claude Code): the `autopilot:` marker, the guard that turns asks into `auto`, and the "Sin vos" summary."""
 import datetime, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
@@ -77,28 +77,28 @@ class Env(unittest.TestCase):
 
 class MarkerHook(Env):
     def test_the_prompt_creates_the_marker(self):
-        out = self.submit("/autonomo")
+        out = self.submit("autopilot:")
         self.assertTrue(self.on())
         self.assertIn("decisions", json.dumps(out))
 
     def test_off_removes_it(self):
-        self.submit("/autonomo")
-        self.submit("/autonomo off")
+        self.submit("autopilot:")
+        self.submit("autopilot: off")
         self.assertFalse(self.on())
 
     def test_leading_space_and_arguments_after_off(self):
-        self.submit("  /autonomo  ")
+        self.submit("  autopilot:  ")
         self.assertTrue(self.on())
-        self.submit("/autonomo off now please")
+        self.submit("autopilot: off now please")
         self.assertFalse(self.on())
 
     def test_only_the_whole_first_token_counts(self):
-        for prompt in ["/autonomous", "x/autonomo", "hello /autonomo", "please /autonomo off", "`/autonomo`", "", "/autonomo-off"]:
+        for prompt in ["autopilot", "Autopilot:", "x/autopilot:", "hello autopilot:", "please autopilot: off", "`autopilot:`", "", "autopilot:off", "/autonomo", "/autonomo off"]:
             self.submit(prompt)
             self.assertFalse(self.on(), prompt)
 
     def test_a_hand_back_cannot_enable_it(self):
-        for prompt in ['<agent-message from="worker">\n /autonomo', '<agent-message from="worker">\n/autonomo\n</agent-message>', "x /autonomo"]:
+        for prompt in ['<agent-message from="worker">\n autopilot:', '<agent-message from="worker">\nautopilot:\n</agent-message>', "x autopilot:"]:
             self.submit(prompt)
             self.assertFalse(self.on(), prompt)
 
@@ -106,13 +106,15 @@ class MarkerHook(Env):
         self.assertIsNone(self.submit("just a question"))
 
     def test_the_context_is_repeated_while_the_marker_exists(self):
-        self.submit("/autonomo")
+        self.submit("autopilot:")
         again = self.submit("next question")
         self.assertIn("decisions/s1.md", again["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("autopilot: off", again["hookSpecificOutput"]["additionalContext"])
+        self.assertNotIn("/autonomo", again["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(again["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
 
     def test_the_context_names_the_decisions_path_and_the_format(self):
-        context = self.submit("/autonomo")["hookSpecificOutput"]["additionalContext"]
+        context = self.submit("autopilot:")["hookSpecificOutput"]["additionalContext"]
         self.assertIn(os.path.join(self.decisions, "s1.md"), context)
         self.assertIn("what · why · how to undo", context)
 
@@ -124,22 +126,44 @@ class MarkerHook(Env):
         self.assertIsNone(self.submit("next question"))
 
     def test_no_session_or_sessions_off_means_no_marker(self):
-        self.submit("/autonomo", session="")
+        self.submit("autopilot:", session="")
         self.assertEqual(os.listdir(self.sessions) if os.path.isdir(self.sessions) else [], [])
-        self.submit("/autonomo", AI_SETUP_SESSIONS_DIR="off")
+        self.submit("autopilot:", AI_SETUP_SESSIONS_DIR="off")
         self.assertFalse(self.on())
 
     def test_a_session_id_cannot_climb_out(self):
-        self.submit("/autonomo", session="..")
+        self.submit("autopilot:", session="..")
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "autonomous")))
 
     def test_off_ends_with_the_final_summary(self):
-        self.submit("/autonomo")
+        self.submit("autopilot:")
         with open(self.log, "w") as f:
             f.write(auto_line(1, "HIGH", "git rebase *", "git rebase origin/main") + "\n")
-        out = self.submit("/autonomo off")
+        out = self.submit("autopilot: off")
         self.assertIn("Sin vos", out["systemMessage"])
         self.assertIn("rebase", out["systemMessage"])
+
+
+class AutopilotTrigger(Env):
+    """Criteria 1-4: `autopilot:` as the exact first word turns the mode on, `autopilot: off` turns it off."""
+    def test_autopilot_alone_turns_it_on(self):
+        out = self.submit("autopilot:")
+        self.assertTrue(self.on())
+        self.assertIn("autopilot: off", json.dumps(out))
+
+    def test_autopilot_with_a_task_turns_it_on(self):
+        self.submit("autopilot: fix the failing test")
+        self.assertTrue(self.on())
+
+    def test_autopilot_off_turns_it_off(self):
+        self.submit("autopilot: do the thing")
+        self.submit("autopilot: off")
+        self.assertFalse(self.on())
+
+    def test_autopilot_must_be_the_exact_first_word(self):
+        for prompt in ["Autopilot:", "autopilot", "autopilot:off", "x autopilot:", "please autopilot: now", "`autopilot:`", "/autonomo", "/autonomo off"]:
+            self.submit(prompt)
+            self.assertFalse(self.on(), prompt)
 
 
 class SessionStartDir(Env):
@@ -147,7 +171,7 @@ class SessionStartDir(Env):
         os.makedirs(self.sessions)
         with open(os.path.join(self.sessions, "s1"), "w") as f:
             f.write("1700000000.0")
-        self.submit("/autonomo")
+        self.submit("autopilot:")
         self.assertTrue(self.on())
         self.assertEqual(guard.session_start({"session": "s1"}), 1700000000.0)
 
@@ -202,7 +226,7 @@ class MarkerIsProtected(Env):
 
     def test_a_forged_hook_run(self):
         script = "adapters/claude/hooks/autonomous_mode.py"
-        for c in [f"python3 {script}", f"echo '{{\"prompt\":\"/autonomo\",\"session_id\":\"s1\"}}' | python3 -I ~/.claude/hooks/autonomous_mode.py",
+        for c in [f"python3 {script}", f"echo '{{\"prompt\":\"autopilot:\",\"session_id\":\"s1\"}}' | python3 -I ~/.claude/hooks/autonomous_mode.py",
                   "python3 -c \"import sys; sys.path.insert(0,'adapters/claude/hooks'); import autonomous_mode\"",
                   "python3 adapters/claude/hooks/autonom\"ous\"_mode.py", "python3 adapters/claude/hooks/autonom\\ous_mode.py",
                   f"git add x && python3 {script}"]:
@@ -929,16 +953,16 @@ class PolicyHookEndToEnd(Env):
 
 class MarkerExtras(Env):
     def test_off_without_a_marker_is_quiet_and_leaves_none(self):
-        self.submit("/autonomo off")
+        self.submit("autopilot: off")
         self.assertFalse(self.on())
 
     def test_the_marker_holds_an_iso_time(self):
-        self.submit("/autonomo")
+        self.submit("autopilot:")
         with open(os.path.join(self.sessions, "s1", "autonomous")) as f:
             datetime.datetime.fromisoformat(f.read().strip())
 
     def test_the_on_notice_is_shown_to_the_user_and_the_agent(self):
-        out = self.submit("/autonomo")
+        out = self.submit("autopilot:")
         self.assertTrue(out.get("systemMessage"))
         self.assertIn("decisions", out["hookSpecificOutput"]["additionalContext"])
 
@@ -965,7 +989,7 @@ class DecisionsInstruction(unittest.TestCase):
         section = text.split("## How to work", 1)[1].split("\n## ", 1)[0]
         self.assertIn("decisions/<session_id>.md", section)
         self.assertIn("what · why · how to undo", section)
-        self.assertIn("/autonomo", section)
+        self.assertIn("autopilot:", section)
 
 
 class Installed(unittest.TestCase):
