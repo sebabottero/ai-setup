@@ -7,7 +7,7 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
 
 ## Map
 ```
-0 Understand ‖ Explore x N ──► 1 Plan ──► ⛔ GATE 1 ──► 2 Build (one writer, one worktree) ──► 3 Verify ‖ Review ──► ⛔ GATE 2 ──► PR
+0 Understand ‖ Explore x N ──► 1 Plan ──► ⛔ GATE 1 ──► 2 Build (one writer, one worktree) ──► 3 Verify ‖ Review ──► 3b Commit (lite: + push + CI) ──► ⛔ GATE 2 ──► PR
                                + critic (high tier)      bug: failing test first               leaf-verify ‖ sub-review   (4 re-review if changed)
 |<------- strong model ------->|  switch offer |<-------------------- balanced model -------------------->|
 ```
@@ -20,7 +20,7 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
 4. Gate 1: contract + plan + every question in one message. Build nothing until my OK.
 5. Build: one writer, test first (stage 2).
 6. Verify ‖ review (stage 3); fix and repeat, at most 2 rounds.
-7. Gate 2: receipt, criteria with evidence, PR draft. After my OK: commit, push, PR.
+7. Stage 3b commit (lite: + push + CI), then Gate 2: receipt, criteria with evidence, SHA, PR draft. After my OK: push if needed, PR.
 8. Stage 4: re-review only if the commit differs from the reviewed tree (or the tier is high); then clean up the worktree you created.
 
 ## Modes: full and lite
@@ -33,10 +33,11 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
 | Gate 1 | one message: goal, criteria, allowlist and out of scope in one line, steps | contract + `plan.md` + criteria map + split verdict |
 | Build | one writer, test first (the writer writes the criteria tests) | the same + `sub-tester` adds the acceptance-criteria tests |
 | Verify ‖ Review | `leaf-verify` ‖ one `sub-review` against `criteria.md` | the same + plan critic and stage 4 re-review in high tier |
-| Close | receipt, commit, push, PR; stage 4 only if the tree changed | the same + PR comment of the stage 4 review |
+| Stage 3b | commit + push `ai/<ticket>` + CI | local commit |
+| Close | push if 3b did not, PR; stage 4 if the tree changed | push, PR + stage 4 PR comment |
 
 Lite skips: the tracker, the plan critic, `plan.md`, `run.json`, the model switch and the PR comment. A lite ticket whose allowlist touches `protected_paths` switches to full.
-Never skipped in either mode: written criteria before code, the allowlist, one writer, test first, real checks, one independent review, the 2-round cap, my OK before anything external.
+Never skipped in either mode: written criteria before code, the allowlist, one writer, test first, real checks, one independent review, the 2-round cap, my OK before anything external (except lite's stage 3b push, where `push_allow` allows it).
 
 ## Rules
 - **Only what reads runs in parallel**: exploration, reading the ticket, reviews and checks. Launch them in a single message.
@@ -44,7 +45,7 @@ Never skipped in either mode: written criteria before code, the allowlist, one w
 - Worktree: if you are already in one (a workspace is already a worktree: `git rev-parse --git-dir` ≠ `--git-common-dir`), that is
   the ticket's; do not create another. If not: `git worktree add <dev root>/worktrees/<repo>/<ticket> -b ai/<ticket> <base>` and pass
   that path as the only working directory.
-- The ticket branch stays local until Gate 2. No intermediate commits: the policy asks for OK on every commit.
+- No intermediate commits: nothing is committed before stage 3b; after it, only fix commits (red CI, a lite Gate 2 change, stage 4).
 - **Missing capability:** with no subagents, do the reading or the review yourself and write "no subagent: <stage>" in the receipt; with no tracker connector, ask me to paste the ticket. Never invent context.
 
 ## Models: strong to plan, balanced to execute (full only)
@@ -114,15 +115,22 @@ goal, the contract's allowlist (reject what falls outside), out of scope, how to
   The report's `Tree:` is the reviewed working tree: if the commit has the same tree, the merge gate already takes it as fresh.
 - If something fails: back to the writer, fix and verify again. **At most 2 rounds per stage, counted separately.** After each round run `python3 -I {{AI_SETUP}}/core/guard/review_report.py rounds --dir <worktree> --stage <3|4>`: if the branch still has `blocking` or `major` findings after 2 review rounds (`stop=yes`), do not start round 3; ask me at the next gate, showing the open findings.
 
+## 3b · Commit (lite: + push + CI)
+- Commit on the ticket branch, staging only allowlist paths.
+- **Lite:** if `push_allow` in `{{AI_SETUP}}/build/policy.json` covers `origin` + `ai/*`, push `ai/<ticket>` (no force) and wait for CI (`gh run list --branch ai/<ticket>`); otherwise do not push.
+- Red CI = a stage 3 round, in a new commit (never amend a pushed one). No CI: say so.
+- A change asked at Gate 2: full amends; lite adds a fixup commit.
+
 ## ⛔ GATE 2: handover
 A single message with:
 1. **Receipt:** changes made · commands run · their outcome · failures · open doubts.
 2. Acceptance criteria: ✅ / 🟡 / ❌ with evidence.
 3. Draft PR description. Before drafting, read the repo's PR template (`.github/pull_request_template.md`) and fill every section; if none exists, use the format of earlier PRs. Use your writing skill if you have one (lite: simple PR description, no tracker).
 4. Pending items and extras found, split into "in scope" and "extras".
-5. What you need from me: commit + push + PR + tracker (the config will ask for OK on each; lite: simple PR description, no tracker).
+5. Commit SHA (lite: branch + CI ✅ / ❌ / none).
+6. What you need from me: push (unless 3b pushed), PR, tracker (not in lite). Wait for my OK even if the guard allows it.
 
-After the OK: commit on the ticket branch or the one I name, push, PR (body from the PR template, every section filled). Then stage 4.
+After the OK: push if not pushed, PR (body from the PR template, every section filled). Then stage 4.
 
 ## 4 · Post-PR re-review (only when needed)
 Compare `git rev-parse HEAD^{tree}` with the `Tree:` line of `<dev root>/reviews/<repo>/<branch>.md`.
