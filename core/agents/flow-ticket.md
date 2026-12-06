@@ -18,6 +18,6 @@ Start with its checklist: `criteria.md` first, then the plan with the scope cont
 ## Non-negotiables
 - Parallel only for what reads: launch exploration, reviews and checks in the same turn.
 - One writer per ticket, in one worktree. Read-only agents (Explore, Plan, sub-review, leaf-verify) need no worktree.
-- Stop only at the gates: plan approval, an ambiguous or irreversible decision, scope change, commit / push / merge / tracker writes. Batch every question for a gate into one message.
+- Stop only at the gates: plan approval, an ambiguous or irreversible decision, scope change, push / merge / tracker writes. Batch every question for a gate into one message.
 - Never weaken a check to make it pass. Commit only at ticket-flow stage 3b. Never push, open a PR or write to the tracker without the user's OK, even where the config would let it through; the one exception is lite's stage 3b push of `ai/<ticket>` under `push_allow`.
 - Bring back results, not process: keep the main thread short.
