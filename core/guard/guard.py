@@ -453,6 +453,17 @@ def read_only(command, policy):
     return True
 
 
+# `python3 [-I -u -E -B -s -S] x.py`: the interpreter, its no-value flags and the one script that runs. -m, -c, -W x, -X x and
+# any other option do not match, so they keep the old check (every path in the line counts).
+RUN_SCRIPT = re.compile(r"""((?:^|[;&|\n(]\s*)python3?(?:\s+-[IuEBsS]+)*)\s+(\S+\.py)(?=\s|$|[;&|)])""")
+SETUP_SCRIPTS = {"install.py", "install.sh", "scope.py"}  # the installer and the scope file writer: running them is the change
+
+
+def run_script_ok(path):
+    """The script a plain `python3 x.py` runs is not itself a write: true unless it is the installer, scope.py or under build/."""
+    return os.path.basename(path) not in SETUP_SCRIPTS and "/build/" not in "/" + path.lstrip("./")
+
+
 def protected(command, policy, cwd=None):
     """A protected path (the setup's own rules) that the command looks like it writes to."""
     if read_only(command, policy):  # cat / grep / git diff / sed -n Np: the words rm, cp, tee in their text are not writes
@@ -472,7 +483,7 @@ def protected(command, policy, cwd=None):
     # a relative path only counts inside ai-setup (cwd there, or the command names the folder): not any ./tests
     relative = ["*" + os.path.relpath(p, ROOT) for p in patterns if p.startswith(ROOT + "/")] \
         if not in_setup and os.path.basename(ROOT) in command else []
-    for word in tokens(command):
+    for word in tokens(RUN_SCRIPT.sub(lambda m: m.group(1) + " " if run_script_ok(m.group(2)) else m.group(0), command)):
         full = os.path.expanduser(word)
         if in_setup and not os.path.isabs(full):
             full = os.path.normpath(os.path.join(cwd, full))
@@ -534,9 +545,10 @@ def check_report(directory, policy, branch, head, no_review, rule="merge-reviewe
     return "ask", f"'{branch}' has a review report, verdict {report['verdict'] or '?'} [report: {shown}]: confirm the merge", rule
 
 
-def gh_pr_info(arg, directory):
-    """headRefName / headRefOid / baseRefName of the PR `gh pr merge` would merge, or None when gh cannot say."""
-    cmd = ["gh", "pr", "view"] + ([arg] if arg else []) + ["--json", "headRefName,headRefOid,baseRefName"]
+def gh_pr_info(arg, directory, with_repo=False):
+    """headRefName / headRefOid / baseRefName of the PR `gh pr merge` would merge, or None when gh cannot say.
+    with_repo adds headRepository / headRepositoryOwner (which repo the head branch lives in)."""
+    cmd = ["gh", "pr", "view"] + ([arg] if arg else []) + ["--json", "headRefName,headRefOid,baseRefName" + (",headRepository,headRepositoryOwner" if with_repo else "")]
     try:
         run = subprocess.run(cmd, cwd=directory, capture_output=True, text=True, timeout=5)
         info = json.loads(run.stdout) if run.returncode == 0 else None
@@ -915,6 +927,24 @@ def _cd_target(words, cur, part):
     return nxt if os.path.isdir(nxt) and os.access(nxt, os.X_OK) else None
 
 
+def _plain_shell(text):
+    """`text` without its quoted strings when the quotes pair up and nothing in it can make a reader that tracks quotes
+    disagree with the shell: no backslash, backtick, `$(`, `${`, `$'`, `$"`, `<(`, `>(`, here-string, and no `#`, `(`, `)`, `{`, `}` or
+    compound-command word outside the quotes. None otherwise (judge such text the careful way)."""
+    if re.search(r"""[\\`]|\$[({'"]|[<>]\(|<<<""", text):
+        return None
+    outside, quote = [], None
+    for c in text:
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        else:
+            outside.append(c)
+    outside = "".join(outside)
+    return None if quote or "#" in outside or re.search(r"[(){}]", outside) or COMPOUND.search(outside) else outside
+
+
 def segments_in(command, cwd):
     """(simple command, folder it runs in): follows `cd` so a relative path is judged from the right place. A cd that
     cannot be followed (see _cd_target, subshell, pushd, chdir) leaves the folder unknown, and so does a lone `&` (what follows
@@ -954,6 +984,8 @@ def segments_in(command, cwd):
         if after == "&":
             cur = None
         prev = after
+    if "<<" not in command and _plain_shell(command) is not None and re.search("['\"]", command):
+        return  # quotes that pair up in plain text: the quote-aware split above is the shell's own, a split that ignores quotes only guesses wrong
     flat = re.sub(r"\$\(|[<>]\(|`|\)", ";", command)  # $( ), ` `, <( ), >( ): the commands inside are commands of their own
     for seg in (*segments(command), *(segments(flat) if flat != command else ())):
         if (str(seg), tuple(seg.words or ())) not in seen:  # same text, other words: still a different command
@@ -997,6 +1029,44 @@ def plain_comment_heredoc(command):
     return first if "".join(after).strip(" \t") == "" else command
 
 
+FILE_HEREDOC = re.compile(r"""(?:cat\s+>>?\s*|tee\s+(?:-a\s+)?)("?[\w./~${}-]+"?)\s*<<'([A-Za-z_][A-Za-z0-9_]*)'""", re.ASCII)
+AFTER_HEREDOC = {"gh", "git", "cat", "tee", "echo", "cd", "ls", "pwd", "head", "tail", "grep", "rg", "jq", "wc", "true", "rm", "mkdir", "test"}
+AFTER_HEREDOC_NOT = {"git": {"rebase", "bisect", "filter-branch", "submodule", "difftool", "mergetool", "config", "remote", "apply", "am", "daemon", "hook", "credential"},
+                     "gh": {"alias", "extension", "ext", "codespace", "cs"}}  # subcommands that can run a file or change what a later command means
+
+
+def strip_file_heredocs(command):
+    """The command without the body (and terminator) of `cat >[>] file <<'E'` / `tee [-a] file <<'E'` heredocs: a quoted delimiter
+    keeps the body plain text, and cat / tee only write it to the file. Only when nothing can run that file or the text around
+    it: the heredoc line holds nothing else (no pipe, `;`, `&`), the file is not under .git, the terminator is exactly `E` (the
+    first one), quotes pair up before every heredoc and in the rest, and every command of the rest is on AFTER_HEREDOC (no shell,
+    interpreter, `source`, `./file`, xargs, env...; no git / gh subcommand that runs a file). Anything else comes back unchanged
+    and is judged as before, body included."""
+    if "<<" not in command or any((c < " " and c not in "\n\t") or c == "\x7f" for c in command):
+        return command
+    lines, kept, i, found = command.split("\n"), [], 0, 0
+    while i < len(lines):
+        match = FILE_HEREDOC.fullmatch(lines[i])
+        if not match:
+            kept.append(lines[i])
+            i += 1
+            continue
+        if re.search(r"(?<![\w-])\.git(?![\w-])", match.group(1)) or match.group(2) not in lines[i + 1:] or _plain_shell("\n".join(kept)) is None:
+            return command
+        kept.append(lines[i])
+        i = lines.index(match.group(2), i + 1) + 1
+        found += 1
+    rest = "\n".join(kept)
+    if not found or rest.count("<<") != found or _plain_shell(rest) is None:
+        return command
+    for part, _ in split_commands(rest):
+        words = [w for w in words_of(part) if not re.fullmatch(r"\w+=.*", w)] if part.strip() else []
+        if words and (words[0] not in AFTER_HEREDOC or (words[0] in AFTER_HEREDOC_NOT and (
+                words[1:2] and (words[1].startswith("-") or words[1] in AFTER_HEREDOC_NOT[words[0]])))):
+            return command
+    return rest
+
+
 def bash(command, policy, cwd=None, depth=0, start=None):
     """(decision, reason, rule): rule names what decided (a policy pattern or a check), never the command."""
     hit = secret(command, policy) or secret_after_cd(command, policy, cwd)
@@ -1007,7 +1077,7 @@ def bash(command, policy, cwd=None, depth=0, start=None):
     target = protected(command, policy, cwd)
     if target:
         return "ask", f"'{target}' is one of the setup's own rules (policy: protected_paths): confirm the change", "protected_paths"
-    command = plain_comment_heredoc(command)  # after the secret and protected checks, which read the whole text
+    command = strip_file_heredocs(plain_comment_heredoc(command))  # after the secret and protected checks, which read the whole text
     found = []  # every ask the command earns; the riskiest one is shown, so 'git commit && git reset --hard' reads as high
     if depth < MAX_DEPTH:  # bash -c 'cd repo && git push': judge the inner command as if it was typed alone
         for m in INNER.finditer(command):
@@ -1044,8 +1114,11 @@ def bash(command, policy, cwd=None, depth=0, start=None):
                 continue  # git config --get / --list read; the url patterns are for writes
             text = seg.lower() if pattern.startswith(("git config ", "git remote ")) else seg  # git section and key names ignore case
             if fnmatch.fnmatchcase(text, pattern) or fnmatch.fnmatchcase(text, pattern.rstrip(" *")):
-                # the gate already judged a merge; a push of a branch that push_allow names needs no OK
-                if not (gated and pattern in GATE_RULES) and not (pattern == "git push *" and safe_push(seg, command, policy)):
+                # the gate already judged a merge; a push, rebase or PR of a branch that push_allow names needs no OK
+                safe = ((pattern == "git push *" and safe_push(seg, command, policy))
+                        or (pattern == "git rebase *" and safe_rebase(seg, here, command, policy))
+                        or (pattern in GH_PR_RULES and safe_gh_pr(seg, here, command, policy)))
+                if not (gated and pattern in GATE_RULES) and not safe:
                     found.append(("ask", f"'{seg}' needs your explicit OK (policy: {pattern})", pattern))
                 break
     for item in found:
@@ -1068,7 +1141,7 @@ def _push_branch(ref, branches):
 
 
 def safe_push(seg, command, policy):
-    """True for `git push [-u] <remote> <branch>` where remote and branch are both named by policy push_allow (a layer key)
+    """True for `git push [-u] [-q] <remote> <branch>` where remote and branch are both named by policy push_allow (a layer key)
     and the branch is spelled out (ai/x, ai/x:ai/x, HEAD:ai/x, refs/heads/ai/x). No other flag, no deletion, no tag, no
     + (force), no bare HEAD, no refspec list, and no git option or config command in the line that could move the destination."""
     allow = policy.get("push_allow") or {}
@@ -1079,13 +1152,128 @@ def safe_push(seg, command, policy):
         return False
     flags = [w for w in words[2:] if w.startswith("-")]
     args = [w for w in words[2:] if not w.startswith("-")]
-    if any(f not in ("-u", "--set-upstream") for f in flags) or len(args) != 2 or args[0] not in remotes:
+    if any(f not in ("-u", "--set-upstream", "-q", "--quiet") for f in flags) or len(args) != 2 or args[0] not in remotes:
         return False
     if ":" not in args[1]:  # `ai/x` pushes the branch of that name
         return _push_branch(args[1], branches) is not None
     src, _, dst = args[1].partition(":")
     target = _push_branch(dst, branches)
     return target is not None and (src == "HEAD" or _push_branch(src, branches) == target)
+
+
+BRANCH_CHANGE = re.compile(r"\bgit\b[^;&|\n]*?\s(?:switch|checkout|branch|reset|worktree|update-ref|symbolic-ref|clone)\b|\bgh\s+(?:pr\s+checkout|repo\s+clone)\b")
+GH_PR_RULES = ("gh pr create*", "gh pr comment*")
+GH_PR_REPO_OPTS = re.compile(r"-[A-Za-z]*[RHw]|--repo|--head|--web")  # also inside a cluster (-fR evil/x, -fRevil/x)  # which repo / branch the PR is about: only the folder's own is judged
+
+
+def _tainted(command, editor_ok=False):
+    """PUSH_TAINT over the line as the shell reads its words. editor_ok tolerates exactly `GIT_EDITOR=true` (what an agent sets so
+    `git rebase --continue` does not open an editor); any other GIT_* variable, -C, -c, .git paths, remote / config commands taint."""
+    if editor_ok:
+        command = re.sub(r"(?<!\S)GIT_EDITOR=true(?=\s)", "", command)  # on the raw text: a quoted or escaped value is not the plain word `true`
+    plain = re.sub(r"""["'\\]""", "", command)
+    return bool(PUSH_TAINT.search(plain))
+
+
+NO_PREFIX = WRAPPERS | {"export", "declare", "typeset", "local", "readonly", "set", "unset", "alias", "source", ".", "env"}
+
+
+def _plain_prefix(command, editor_ok=False):
+    """True when every simple command of the line starts with its command word: no `VAR=` word before it, no wrapper
+    (env, command, exec, time, nohup, sudo, builtin...), no export / assignment earlier in the line. The one exception is a
+    single unquoted `GIT_EDITOR=true` (editor_ok). An allowlist: EDITOR, VISUAL, HOME, PATH, XDG_CONFIG_HOME, GITHUB_TOKEN, GH_*,
+    GIT_* and a name built from other variables all change what git / gh run, and none of them is listed."""
+    starts = []
+    for part, _ in split_commands(command):  # quote-aware: a `;` inside a quoted body is not a new command
+        pieces = re.split(r"\$\(|[<>]\(|[`({]", part)  # a command can also start after $( ( { or a backtick, inside quotes too
+        starts.extend(pieces)
+    if re.search(r"(?<![\w./-])(?:function\s+(?:git|gh)(?![\w.-])|(?:git|gh)\s*\(\s*\))", command):
+        return False  # a function named git / gh defined in the line: the call below runs the function, not the program
+    for part in starts:
+        raw = part.strip()
+        if editor_ok:
+            raw = re.sub(r"^GIT_EDITOR=true\s+", "", raw)
+        words = words_of(raw)
+        if not words:
+            continue
+        if re.match(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=", raw) or re.match(r"[^=\s]*=", words[0]) or os.path.basename(words[0]) in NO_PREFIX:
+            return False
+    return True
+
+
+def _words(seg):
+    """The shell words of a simple command from the command word on, without `2>&1`-like redirections and a heredoc marker;
+    None when another redirection is left (it could be anything)."""
+    words = [w for w in (seg.words if getattr(seg, "words", None) else seg.split()) if not NO_OUTPUT.fullmatch(w) and not re.fullmatch(r"<<-?\S*", w)]
+    return None if any(re.match(r"\d*[<>]", w) for w in words) else words
+
+
+def current_branch(here, running=False):
+    """Short name of the branch checked out in `here`; None when unknown (detached, no repo). running=True (rebase --continue /
+    --abort): HEAD is detached in the middle of a rebase, so the branch being rebased is read from the rebase folder."""
+    if running:
+        for folder in ("rebase-merge", "rebase-apply"):
+            path = review_report.git(here, "rev-parse", "--path-format=absolute", "--git-path", folder + "/head-name")
+            if path and os.path.isfile(path):
+                try:
+                    with open(path) as f:
+                        name = f.read().strip()
+                except OSError:
+                    return None
+                return name[len("refs/heads/"):] if name.startswith("refs/heads/") else None
+    return review_report.git(here, "symbolic-ref", "-q", "--short", "HEAD") or None
+
+
+def _own_branch(here, branches, running=False):
+    """The folder's checked-out branch is one push_allow names, and not main / master / the default branch."""
+    name = current_branch(here, running)
+    return bool(name) and name not in ("main", "master", default_branch(here)) and _push_branch(name, branches) is not None
+
+
+def safe_rebase(seg, here, command, policy):
+    """True for `git rebase <ref>`, `--continue`, `--abort` and `--onto <ref> <ref>` while a push_allow branch is checked out in
+    the folder the command runs in (`here`). Exact argument shapes only (git abbreviates options, so a flag list would leak),
+    refs spelled like branches, no git option / GIT_* variable / config command in the line (except GIT_EDITOR=true), and no
+    command in the line that could change the branch before the rebase."""
+    branches = (policy.get("push_allow") or {}).get("branches")
+    words = _words(seg)
+    if (not branches or not here or not seg.real or not words or words[:2] != ["git", "rebase"]
+            or not _plain_prefix(command, editor_ok=True) or _tainted(command, editor_ok=True) or BRANCH_CHANGE.search(re.sub(r"""["'\\]""", "", command))):
+        return False
+    ref = lambda w: BRANCH.fullmatch(w) is not None and ".." not in w
+    args = words[2:]
+    running = args in (["--continue"], ["--abort"])
+    if not (running or (len(args) == 1 and ref(args[0])) or (len(args) == 3 and args[0] == "--onto" and ref(args[1]) and ref(args[2]))):
+        return False
+    return _own_branch(here, branches, running)
+
+
+def origin_repo(here):
+    """(owner, name) of the `origin` url, lower case; None when there is no origin or it is not owner/name."""
+    match = re.search(r"[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", review_report.git(here, "remote", "get-url", "origin") or "")
+    return (match.group(1).lower(), match.group(2).lower()) if match else None
+
+
+def safe_gh_pr(seg, here, command, policy):
+    """True for `gh pr create` from a checked-out push_allow branch and `gh pr comment <N>` on a PR whose head is a push_allow
+    branch of `origin`, when origin is a push_allow remote. No -R / -H / --web (another repo or branch), no --edit-last /
+    --delete-last, no change of branch or remote in the same line. gh_pr_info (a network call) is asked only for a comment."""
+    allow = policy.get("push_allow") or {}
+    branches = allow.get("branches")
+    words = _words(seg)
+    if (not branches or "origin" not in (allow.get("remotes") or []) or not here or not seg.real or not words or words[:2] != ["gh", "pr"]
+            or not _plain_prefix(command) or _tainted(command) or any(GH_PR_REPO_OPTS.match(w) for w in words[3:])):
+        return False
+    if words[2:3] == ["create"]:
+        return (not BRANCH_CHANGE.search(re.sub(r"""["'\\]""", "", command)) and origin_repo(here) is not None
+                and _own_branch(here, branches))
+    if words[2:3] != ["comment"] or len(words) < 4 or not re.fullmatch(r"[0-9]+", words[3], re.ASCII) or {"--edit-last", "--delete-last"} & set(words):
+        return False
+    info = gh_pr_info(words[3], here, with_repo=True)
+    if not info or not _push_branch(str(info.get("headRefName")), branches) or info["headRefName"] in ("main", "master"):
+        return False
+    owner, repo = (info.get("headRepositoryOwner") or {}).get("login"), (info.get("headRepository") or {}).get("name")
+    return bool(owner and repo) and (owner.lower(), repo.lower()) == origin_repo(here)
 
 
 def write_targets(seg):
@@ -1140,7 +1328,7 @@ def unsandboxed(command, policy, cwd, decision, reason, rule):
     """A call that leaves the OS sandbox: it runs on its own (and is listed in the receipt) unless it also earns an ask,
     writes outside the safe zone, or is one of the policy's unsandboxed_ask_commands (the setup's own installer)."""
     note = "runs outside the sandbox, which removes the OS wall"
-    command = plain_comment_heredoc(command)
+    command = strip_file_heredocs(plain_comment_heredoc(command))
     if decision == "ask":
         return "ask", f"{note}. Also: {reason}", rule
     target = write_outside_safe_zone(command, policy, cwd)

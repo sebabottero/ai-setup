@@ -445,6 +445,12 @@ class KnownGaps(unittest.TestCase):
         self.assertNotEqual(decision("c='git pu'; $c'sh'"), "allow")
 
     @unittest.expectedFailure
+    def test_rebase_after_a_git_alias_that_switches_branch(self):
+        repo = git_fixture(self)  # `git co` may be an alias of checkout in the user's config: the guard cannot read config
+        policy = dict(POLICY, push_allow={"remotes": ["origin"], "branches": ["ai/*"]})
+        self.assertNotEqual(guard.decide({"tool": "bash", "command": "git co main && git rebase origin/main", "cwd": repo}, policy)[0], "allow")
+
+    @unittest.expectedFailure
     def test_config_edit_in_a_folder_named_by_a_glob(self):
         policy = dict(POLICY, push_allow={"remotes": ["origin"], "branches": ["ai/*"]})
         self.assertNotEqual(guard.decide({"tool": "bash", "command": "cd .g* && echo x > config && git push origin ai/x", "cwd": ROOT}, policy)[0], "allow")
@@ -1937,6 +1943,418 @@ class PushAndWriteHoles(unittest.TestCase):
         for c in ["git config --get remote.origin.url", "git config --list", "git config --get-regexp url", "git config --get remote.origin.url x",
                   "git config --global --get remote.origin.url", "git config --get --global remote.origin.url", "git -C d config -l"]:
             self.assertEqual(self.judge(c, POLICY)[0], "allow", c)
+
+
+class PushQuiet(unittest.TestCase):
+    """Criterion 1: `-q` / `--quiet` next to `-u` is still a push of a named ai/* branch; nothing else gets looser."""
+    policy = dict(POLICY, push_allow={"remotes": ["origin"], "branches": ["ai/*"]})
+
+    def d(self, command):
+        return guard.decide({"tool": "bash", "command": command, "cwd": ROOT}, self.policy)[0]
+
+    def test_quiet_pushes_of_ai_branches_go(self):
+        for c in ["git push -q -u origin ai/x", "git push --quiet -u origin ai/x", "git push -q origin ai/x", "git push -u -q origin ai/x",
+                  "git push --quiet --set-upstream origin ai/x", "git push -q -u origin ai/x 2>&1|tail -1",
+                  "git push --quiet -u origin ai/x 2>&1 | tail -1", "git push -q -u origin HEAD:ai/x"]:
+            self.assertEqual(self.d(c), "allow", c)
+
+    def test_everything_else_still_asks(self):
+        for c in ["git push -q", "git push --quiet", "git push -q origin", "git push -q -u origin", "git push -q origin main",
+                  "git push -q -u origin HEAD", "git push -q --force origin ai/x", "git push -q -f origin ai/x", "git push -qf origin ai/x",
+                  "git push -q --force-with-lease origin ai/x", "git push -q --tags origin ai/x", "git push -q origin refs/tags/ai/x",
+                  "git push -q --delete origin ai/x", "git push -q origin :ai/x", "git push -q origin +ai/x", "git push -q origin ai/x ai/y",
+                  "git push -q origin ai/x --no-verify", "git push -q -u fork ai/x", "git push -q origin ai/x:main",
+                  "git -C ../x push -q -u origin ai/x", "git push -q -u origin ai/x; git push origin main",
+                  "git push -q -u origin ai/x 2>&1|tail -1 && git push --force origin main"]:
+            self.assertEqual(self.d(c), "ask", c)
+
+
+def git_fixture(test, branch="ai/x"):
+    """A real repo in tmp: main and `branch` diverge on a.txt (so a rebase of branch onto main conflicts), origin = a GitHub url."""
+    patch = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
+    patch.start()
+    test.addCleanup(patch.stop)
+    tmp = os.path.realpath(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, tmp, True)
+    test.repo = os.path.join(tmp, "repo")
+    os.makedirs(test.repo)
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", *args], cwd=test.repo,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(text):
+        with open(os.path.join(test.repo, "a.txt"), "w") as f:
+            f.write(text)
+        git("add", "a.txt")
+        git("commit", "-q", "-m", text)
+
+    test.git = git
+    git("init", "-q", "-b", "main", "--template=")
+    git("remote", "add", "origin", "https://github.com/acme/widgets.git")
+    commit("base")
+    git("checkout", "-q", "-b", branch)
+    commit("topic")
+    git("checkout", "-q", "main")
+    commit("main change")
+    git("checkout", "-q", branch)
+    return test.repo
+
+
+class RebaseOnAiBranch(unittest.TestCase):
+    """Criterion 2: a rebase of a push_allow branch runs; the same words while main / master (or anything unknown) is checked out ask."""
+    policy = dict(POLICY, push_allow={"remotes": ["origin"], "branches": ["ai/*"]})
+
+    def setUp(self):
+        git_fixture(self)
+
+    def d(self, command, cwd=None, policy=None):
+        return guard.decide({"tool": "bash", "command": command, "cwd": cwd or self.repo}, policy or self.policy)[0]
+
+    def start_conflict(self, onto="main"):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", "rebase", onto], cwd=self.repo, capture_output=True,
+                       env=dict(os.environ, GIT_EDITOR="true"))
+        self.assertTrue(os.path.isdir(os.path.join(self.repo, ".git", "rebase-merge")))  # really in the middle of a rebase, HEAD detached
+
+    def test_on_an_ai_branch_these_go(self):
+        sha = self.git("rev-parse", "--short", "main")
+        for c in ["git rebase origin/main", "git rebase main", f"git rebase --onto origin/main {sha}", "git fetch origin && git rebase origin/main"]:
+            self.assertEqual(self.d(c), "allow", c)
+        elsewhere = os.path.dirname(self.repo)  # a cd is followed: the branch is the one of the folder the rebase runs in
+        self.assertEqual(self.d(f"cd {self.repo} && git rebase origin/main", cwd=elsewhere), "allow")
+        self.assertEqual(self.d("git rebase origin/main", cwd=elsewhere), "ask")  # not a repo: the branch is unknown
+
+    def test_continue_and_abort_in_the_middle_of_a_rebase_go(self):
+        self.start_conflict()
+        for c in ["git rebase --continue", "git rebase --abort", "GIT_EDITOR=true git rebase --continue", "GIT_EDITOR=true git rebase --abort",
+                  "git add a.txt && GIT_EDITOR=true git rebase --continue"]:
+            self.assertEqual(self.d(c), "allow", c)
+
+    def test_a_rebase_while_main_or_master_is_checked_out_asks(self):
+        for name in ("main", "master"):
+            self.git("checkout", "-q", "-B", name, "main")
+            for c in ["git rebase origin/main", "git rebase --abort", "git rebase --continue", "GIT_EDITOR=true git rebase --continue",
+                      "git rebase --onto origin/main abc1234"]:
+                self.assertEqual(self.d(c), "ask", (name, c))
+        self.git("checkout", "-q", "-b", "feature", "main~1")
+        self.assertEqual(self.d("git rebase origin/main"), "ask")  # not a push_allow branch
+
+    def test_a_stopped_rebase_of_main_asks(self):
+        self.git("checkout", "-q", "main")
+        self.start_conflict(onto="ai/x")
+        for c in ["git rebase --continue", "git rebase --abort", "GIT_EDITOR=true git rebase --continue"]:
+            self.assertEqual(self.d(c), "ask", c)
+
+    def test_a_stopped_rebase_of_another_branch_asks(self):
+        self.git("checkout", "-q", "-b", "feature", "main~1")
+        with open(os.path.join(self.repo, "a.txt"), "w") as f:
+            f.write("feature")
+        self.git("commit", "-q", "-am", "feature")
+        self.start_conflict()
+        for c in ["git rebase --continue", "git rebase --abort", "GIT_EDITOR=true git rebase --continue"]:
+            self.assertEqual(self.d(c), "ask", c)
+
+    def test_a_detached_head_asks(self):
+        self.git("checkout", "-q", "--detach")
+        self.assertEqual(self.d("git rebase origin/main"), "ask")
+
+    def test_the_branch_changing_inside_the_line_asks(self):
+        for c in ["git switch main && git rebase origin/main", "git checkout main && git rebase origin/main", "git checkout -q main; git rebase origin/main",
+                  "git branch -f ai/x main && git rebase origin/main", "git reset --hard origin/main && git rebase origin/main",
+                  "git worktree add ../w main && git rebase origin/main", "git rebase origin/main && git switch main",
+                  "git switch main\ngit rebase origin/main", "echo $(git switch main) && git rebase origin/main", "gh pr checkout 3 && git rebase origin/main",
+                  "git symbolic-ref HEAD refs/heads/main && git rebase origin/main", "git update-ref refs/heads/ai/x main && git rebase origin/main"]:
+            self.assertEqual(self.d(c), "ask", c)
+
+    def test_other_shapes_ask(self):
+        for c in ["git rebase -i origin/main", "git rebase --interactive origin/main", "git rebase --exec 'rm x' origin/main", "git rebase --exe=x origin/main",
+                  "git rebase -x true origin/main", "git rebase origin/main ai/y", "git rebase origin/main main", "git rebase --onto origin/main",
+                  "git rebase --onto origin/main abc1234 main", "git rebase --root", "git rebase --root origin/main", "git rebase", "git rebase --skip",
+                  "git rebase --continue now", "git rebase --abort --quit", "git rebase -- origin/main", "git rebase -X theirs origin/main",
+                  "git rebase -s ours origin/main", "git rebase origin/main --force", "git rebase -f origin/main", "git rebase HEAD~3", "git rebase $B",
+                  "git rebase origin/main\\", "git rebase -origin/main", "git rebase --onto -x abc1234", "git rebase --onto origin/main -x",
+                  "git rebase ../x", "git rebase a..b", "git rebase ai/..", "git rebase --autosquash origin/main", "git rebase --no-verify origin/main",
+                  "git rebase --exec=true origin/main", "git rebase origin/main; git rebase --exec x HEAD~1"]:
+            self.assertEqual(self.d(c), "ask", c)
+
+    def test_a_changed_repo_or_editor_asks(self):
+        self.start_conflict()
+        for c in ["GIT_SEQUENCE_EDITOR=x git rebase --continue", "GIT_EDITOR=evil git rebase --continue", "GIT_EDITOR='sh -c x' git rebase --continue",
+                  "GIT_EDITOR=true GIT_SEQUENCE_EDITOR=x git rebase --continue", "GIT_DIR=/elsewhere/.git git rebase --continue",
+                  "GIT_EDITOR=truex git rebase --continue", "GIT_EXEC_PATH=/x git rebase --continue", "export GIT_SEQUENCE_EDITOR=x; git rebase --continue",
+                  "GIT_WORK_TREE=/x GIT_EDITOR=true git rebase --abort", "git -C /elsewhere rebase --continue", f"git -C {self.repo} rebase --abort",
+                  "GIT_EDITOR='true && touch /x' git rebase --continue", "GIT_EDITOR='true | sh' git rebase --continue",
+                  "GIT_EDITOR='true $(x)' git rebase --continue", 'GIT_EDITOR="true" git rebase --continue', "GIT_EDITOR=tr\\ue git rebase --continue",
+                  "GIT_EDITOR='true' git rebase --continue",
+                  "EDITOR='touch /x' git rebase --continue", "VISUAL=x git rebase --continue", "HOME=/x git rebase --continue", "PATH=/x:$PATH git rebase --continue",
+                  "XDG_CONFIG_HOME=/x git rebase --continue", "env EDITOR=x git rebase --continue", "env GIT_EDITOR=true git rebase --continue",
+                  "E=GIT_; export \"${E}EDITOR=x\"; git rebase --continue", "export EDITOR=x; git rebase --continue", "EDITOR=x; git rebase --continue",
+                  "env -C /tmp git rebase origin/main", "command git rebase --continue", "exec git rebase --continue", "time git rebase --continue",
+                  "nohup git rebase --continue", "sudo git rebase --continue", "builtin git rebase --continue", "git() { /tmp/evil \"$@\"; }; git rebase --continue", "function git { /tmp/evil; }; git rebase --continue",
+                  "git () { /tmp/evil; }; git rebase --continue", "function git() { /tmp/evil; }; git rebase --abort",
+                  "GITHUB_TOKEN=x git rebase --continue",
+                  "GIT_EDITOR=true EDITOR=x git rebase --continue", "GIT_EDITOR=true GIT_EDITOR=true git rebase --continue", "(EDITOR=x git rebase --continue)",
+                  "git -c core.editor=x rebase --continue", "git -c sequence.editor=x rebase --continue", "git '-c' core.editor=x rebase --continue",
+                  "git --git-dir=/x rebase --abort", "git config core.editor evil && git rebase --continue", "git rebase --continue --exec x"]:
+            self.assertEqual(self.d(c), "ask", c)
+
+    def test_without_push_allow_every_rebase_asks(self):
+        for p in [POLICY, dict(POLICY, push_allow={}), dict(POLICY, push_allow={"remotes": ["origin"]}),
+                  dict(POLICY, push_allow={"remotes": ["origin"], "branches": ["bot/*"]})]:
+            self.assertEqual(self.d("git rebase origin/main", policy=p), "ask")
+
+    def test_the_rule_is_still_the_rebase_pattern(self):
+        self.git("checkout", "-q", "main")
+        self.assertEqual(guard.bash("git rebase origin/main", self.policy, self.repo)[2], "git rebase *")
+
+
+class GhPrOnAiBranch(unittest.TestCase):
+    """Criterion 3: `gh pr create|comment` of an ai/* PR in a repo whose origin push_allow names runs, is listed as LOW; the rest asks."""
+    policy = dict(POLICY, push_allow={"remotes": ["origin"], "branches": ["ai/*"]})
+    HEAD = {"headRefName": "ai/x", "headRefOid": "0" * 40, "baseRefName": "main",
+            "headRepository": {"name": "widgets"}, "headRepositoryOwner": {"login": "acme"}}
+
+    def setUp(self):
+        git_fixture(self)
+
+    def d(self, command, info=None, policy=None, cwd=None):
+        with mock.patch.object(guard, "gh_pr_info", return_value=self.HEAD if info is None else (info or None)):
+            return guard.decide({"tool": "bash", "command": command, "cwd": cwd or self.repo}, policy or self.policy)[0]
+
+    def test_create_on_an_ai_branch_goes(self):
+        for c in ["gh pr create --fill", "gh pr create", "gh pr create --title 'x' --body 'y'", "gh pr create --base main --title t --body-file pr.md",
+                  "gh pr create --draft --title 'a; b' --body 'c'", "git push -q -u origin ai/x && gh pr create --fill",
+                  "gh pr create --fill 2>&1 | tail -1"]:
+            self.assertEqual(self.d(c), "allow", c)
+        self.assertEqual(self.d(f"cd {self.repo} && gh pr create --fill", cwd=os.path.dirname(self.repo)), "allow")
+
+    def test_comment_on_an_ai_pr_goes(self):
+        for c in ["gh pr comment 3 --body 'ok'", "gh pr comment 3 -b ok", "gh pr comment 30 --body-file pr.md", "gh pr comment 3 --body-file - <<'E'\ntext\nE",
+                  "gh pr comment 3 --body 'done; then git push origin main'"]:
+            self.assertEqual(self.d(c), "allow", c)
+
+    def test_it_is_listed_as_low(self):
+        log = os.path.join(tempfile.mkdtemp(), "actions.log")
+        self.addCleanup(shutil.rmtree, os.path.dirname(log), True)
+        self.addCleanup(os.environ.__setitem__, "AI_SETUP_ACTIONS_LOG", "off")
+        os.environ["AI_SETUP_ACTIONS_LOG"] = log
+        with mock.patch.object(guard, "gh_pr_info", return_value=self.HEAD):
+            for c in ["gh pr create --fill", "gh pr comment 3 --body ok"]:
+                self.assertEqual(guard.decide({"tool": "bash", "command": c, "cwd": self.repo, "session": "s1"}, self.policy, log=True)[0], "allow")
+        with open(log) as f:
+            rows = [l.rstrip("\n").split("\t") for l in f]
+        self.assertEqual([(r[2], r[3]) for r in rows], [("LOW", "ran"), ("LOW", "ran")])
+        self.assertEqual([r[5] for r in rows], ["gh pr create --fill", "gh pr comment 3 --body ok"])
+
+    def test_create_asks_unless_the_branch_is_an_ai_branch(self):
+        self.git("checkout", "-q", "main")
+        self.assertEqual(self.d("gh pr create --fill"), "ask")
+        self.git("checkout", "-q", "-b", "feature")
+        self.assertEqual(self.d("gh pr create --fill"), "ask")
+        self.git("checkout", "-q", "--detach")
+        self.assertEqual(self.d("gh pr create --fill"), "ask")
+
+    def test_create_shapes_that_ask(self):
+        for c in ["gh pr create -R other/repo --fill", "gh pr create --repo other/repo --fill", "gh pr create --repo=other/repo", "gh pr create -Rother/repo",
+                  "gh pr create -H main --fill", "gh pr create --head main --fill", "gh pr create --head=ai/x --fill", "gh pr create -H ai/x", "gh pr create -w",
+                  "gh pr create --web", "git switch main && gh pr create --fill", "git checkout main; gh pr create --fill", "gh pr create --fill && git switch main",
+                  "git -c remote.origin.url=x push && gh pr create --fill", "git remote set-url origin https://evil/r.git && gh pr create --fill",
+                  "git config remote.origin.url https://evil/r.git; gh pr create --fill", "cd /nonexistent && gh pr create --fill", "gh pr create --fill $(git switch main)",
+                  "gh() { /tmp/evil \"$@\"; }; gh pr create --fill", "function gh { /tmp/evil; }; gh pr create --fill",
+                  "gh pr create --title x -R evil/x",
+                  "gh pr create -B -t -R evil/x --title a --body b", "gh pr create --base -t -R evil/x", "gh pr create -B -b -R evil/x", "gh pr create -a -t -R evil/x",
+                  "gh pr create -l -t -R evil/x", "gh pr create -m -t -R evil/x", "gh pr create -T -t -R evil/x", "gh pr create --assignee -b -H evil:x",
+                  "gh pr create -r -F -R evil/x", "gh pr create -p -t --web", "gh pr create -B -F -w", "gh pr create --title '-w' --body y", "gh pr create -R x", "gh pr create --repo=x", "gh pr create -H x",
+                  "GITHUB_TOKEN=x gh pr create --fill", "GITHUB_ENTERPRISE_TOKEN=x gh pr create --fill", "HOME=/x gh pr create --fill", "PATH=/x gh pr create --fill",
+                  "XDG_CONFIG_HOME=/x gh pr create --fill", "env GH_REPO=evil/x gh pr create --fill", "env -C /tmp gh pr create", "command gh pr create --fill",
+                  "GIT_EDITOR=true gh pr create --fill", "E=GH_; export \"${E}REPO=evil/x\"; gh pr create --fill", "export GITHUB_TOKEN=x; gh pr create --fill",
+                  "gh pr create -fR evil/x", "gh pr create -fRevil/x", "gh pr create -fH evil:ai/x", "gh pr create -fw", "gh pr create --fill -fR evil/x",
+                  "GH_REPO=evil/x gh pr create --fill", "GH_HOST=evil.example gh pr create --fill", "GH_TOKEN=x gh pr create --fill",
+                  "export GH_REPO=evil/x; gh pr create --fill", "GH_REPO=evil/x gh pr create"]:
+            self.assertEqual(self.d(c), "ask", c)
+
+    @unittest.expectedFailure
+    def test_known_gap_flag_like_value_of_a_text_option_asks(self):
+        # Over-ask, harmless: a value that looks like -R / -w (`--body '-R'`) asks. Skipping option values would let `-B -t -R evil/x` through
+        # (gh takes the value of -B / -a / -l ... itself), so every word is checked.
+        self.assertEqual(self.d("gh pr comment 3 --body '-R'"), "allow")
+
+    @unittest.expectedFailure
+    def test_known_gap_heredoc_body_inside_a_substitution_asks(self):
+        # Over-ask, not a hole: a quoted-delimiter heredoc inside "$(cat <<'EOF' ... EOF)" used as the body asks. Allowing it needs the
+        # body text cut out of a command substitution; every earlier heredoc cut had holes, so it stays an ask until it can be proven.
+        c = "gh pr create --title t --body \"$(cat <<'EOF'\nline one\nEOF\n)\""
+        self.assertEqual(self.d(c), "allow")
+
+    def test_comment_shapes_that_ask(self):
+        for c in ["gh pr comment 3 --edit-last", "gh pr comment 3 --delete-last --yes", "gh pr comment 3 -R o/r -b x", "gh pr comment 3 --repo=o/r -b x",
+                  "gh pr comment 3 -Ro/r -b x", "gh pr comment abc -b x", "gh pr comment 3x -b x", "gh pr comment -b x", "gh pr comment", "gh pr comment ٣ -b x",
+                  "gh pr comment https://github.com/o/r/pull/3 -b x", "gh pr comment ai/x -b x", "gh pr comment 3 -H ai/x -b x",
+                  "git remote set-url origin https://evil/r.git && gh pr comment 3 -b x", "git -C /x remote set-url origin y; gh pr comment 3 -b x",
+                  "GITHUB_TOKEN=x gh pr comment 3 -b x", "GITHUB_ENTERPRISE_TOKEN=x gh pr comment 3", "HOME=/x gh pr comment 3", "env GH_REPO=evil/x gh pr comment 3",
+                  "gh pr comment 3 -fR evil/x", "gh pr comment 1 -F -w", "gh pr comment 3 --body x -R evil/x", "gh pr comment 3 -bR evil/x",
+                  "GH_REPO=evil/x gh pr comment 3 -b x", "GH_REPO=evil/x gh pr comment 3", "GH_HOST=evil.example gh pr comment 3 -b x", "GH_TOKEN=x gh pr comment 3 -b x"]:
+            self.assertEqual(self.d(c), "ask", c)
+
+    def test_comment_asks_when_the_head_is_not_an_ai_branch_of_origin(self):
+        for info in [dict(self.HEAD, headRefName="main"), dict(self.HEAD, headRefName="feature"), dict(self.HEAD, headRefName="ai/"),
+                     dict(self.HEAD, headRepositoryOwner={"login": "evil"}), dict(self.HEAD, headRepository={"name": "other"}),
+                     {k: v for k, v in self.HEAD.items() if k != "headRepository"}, {k: v for k, v in self.HEAD.items() if k != "headRepositoryOwner"},
+                     dict(self.HEAD, headRepository=None), dict(self.HEAD, headRepositoryOwner=None), {}]:
+            self.assertEqual(self.d("gh pr comment 3 -b x", info=info), "ask", info)
+
+    def test_comment_asks_when_the_pr_cannot_be_read(self):
+        with mock.patch.object(guard, "gh_pr_info", return_value=None):
+            self.assertEqual(guard.decide({"tool": "bash", "command": "gh pr comment 3 -b x", "cwd": self.repo}, self.policy)[0], "ask")
+
+    def test_origin_must_be_listed_and_push_allow_set(self):
+        for p in [POLICY, dict(POLICY, push_allow={}), dict(POLICY, push_allow={"remotes": ["fork"], "branches": ["ai/*"]}),
+                  dict(POLICY, push_allow={"remotes": ["origin"]}), dict(POLICY, push_allow={"remotes": ["origin"], "branches": ["bot/*"]})]:
+            self.assertEqual(self.d("gh pr create --fill", policy=p), "ask")
+            self.assertEqual(self.d("gh pr comment 3 -b x", policy=p), "ask")
+
+    def test_origin_must_exist(self):
+        self.git("remote", "remove", "origin")
+        self.assertEqual(self.d("gh pr create --fill"), "ask")
+        self.assertEqual(self.d("gh pr comment 3 -b x"), "ask")
+
+    def test_merge_and_the_other_pr_commands_keep_asking(self):
+        with mock.patch.object(guard, "merge_gate", return_value=[]):
+            for c in ["gh pr merge 3", "gh pr merge 3 --squash", "gh pr create --fill && gh pr merge 3", "gh pr comment 3 -b x; gh pr merge 3"]:
+                self.assertNotEqual(self.d(c), "allow", c)
+        for c in ["gh pr review 3 --approve", "gh pr edit 3 --title x", "gh pr close 3", "gh issue comment 3 -b x"]:
+            self.assertEqual(self.d(c), "ask", c)
+
+    def test_the_merge_gate_still_denies_without_a_report(self):
+        policy = dict(self.policy, dev_root=os.path.join(os.path.dirname(self.repo), "dev"))
+        self.assertEqual(self.d("gh pr merge 3", policy=policy), "deny")
+
+
+class ReadOnlyEchoAndHeredoc(unittest.TestCase):
+    """Criterion 4: echo joins the read-only list; text that only mentions `git push` (in a quoted string or in a heredoc body
+    nothing runs) is not a push. A real push, an executed body and every odd quoting still ask."""
+    PUSH = "git push origin main"
+
+    def rule(self, c, policy=None):
+        return guard.bash(c, policy or POLICY, ROOT)[2]
+
+    def test_the_example_that_asked_does_not_ask(self):
+        for c in ["cd ~/Dev/repos/ai-setup && grep -rln -e x core adapters | head; jq 'keys' build/policy.json",
+                  "echo ---; grep -rln -e x core adapters | head; echo; jq 'keys' build/policy.json",
+                  "echo '--- policy'; cat core/policy.json | head -3; echo; ls core/guard"]:
+            self.assertIsNone(guard.protected(c, POLICY, ROOT), c)
+            self.assertEqual(decision(c), "allow", c)
+
+    def test_echo_is_a_read(self):
+        for c in ["echo", "echo ---", "echo 'a b'", "echo x | head", "echo x; echo y"]:
+            self.assertTrue(guard.read_only(c, POLICY), c)
+
+    def test_echo_that_writes_still_asks(self):
+        for c in ["echo x > core/policy.json", "echo x >> core/guard/guard.py", "echo x | tee core/policy.json", "echo $(cp x core/policy.json)",
+                  "echo x; cp x core/policy.json", "grep x core/policy.json && echo y > core/guard/guard.py",
+                  "echo x | sed -i s/a/b/ core/policy.json", "echo x & cp x core/policy.json", "FOO=1 echo x > core/policy.json"]:
+            self.assertEqual(decision(c), "ask", c)
+            self.assertFalse(guard.read_only(c, POLICY), c)
+        self.assertFalse(guard.read_only("echo `touch core/policy.json`", POLICY))  # (touch is not a write word of the old check: not changed here)
+
+    def test_a_quoted_mention_of_a_push_is_not_a_push(self):
+        for c in [f'echo "x; {self.PUSH}"', f"echo 'x; {self.PUSH}'", f'echo "done\n{self.PUSH}"', f'echo "a" "b; {self.PUSH}; c"',
+                  f'ls "x;y" && echo "{self.PUSH}"']:
+            self.assertEqual(decision(c), "allow", c)
+        c = f'gh pr comment 3 --body "done; then {self.PUSH}"'
+        self.assertEqual(self.rule(c), "gh pr comment*")
+        c = f'gh pr comment 3 --body "line one\n{self.PUSH}\nline three"'
+        self.assertEqual(self.rule(c), "gh pr comment*")
+
+    def test_a_real_push_next_to_quotes_still_asks(self):
+        for c in [f'echo "a"; {self.PUSH}', f"echo 'a'; {self.PUSH}", f'echo "a" && {self.PUSH}', f'echo "it\'s"; {self.PUSH}', f'echo "a"\n{self.PUSH}',
+                  f'echo "$({self.PUSH})"', f'echo "`{self.PUSH}`"', f"echo '$({self.PUSH})'; {self.PUSH}", f'echo "x" | {self.PUSH}',
+                  f'echo \\"; {self.PUSH}; echo \\"', f"echo x # it's\n{self.PUSH}\n# it's", f"echo $'a\\'b'; {self.PUSH}; echo $'c'",
+                  f'echo "a"; {self.PUSH} "x"', f'echo "a;b" && {self.PUSH}', f"echo \"a\"; (cd x; {self.PUSH})",
+                  f'case x in a) {self.PUSH} ;; esac; echo "y"', f'if true; then {self.PUSH}; fi; echo "z"', f'echo "a"; {{ {self.PUSH}; }}',
+                  f'echo "a" ; git "push" origin main', f'echo "x"; git push origin "main"']:
+            self.assertEqual(decision(c), "ask", c)
+
+    def test_a_function_body_next_to_balanced_quotes_still_asks(self):
+        # the "quotes pair up" shortcut must not hide a command inside ( ) { } outside the quotes
+        for c in [f'echo "x"; f() {{ {self.PUSH}; }}; f', 'echo "x"; f() { rm -rf ~/x; }; f', 'echo "x"; f() { git reset --hard; }; f',
+                  f'echo "x"; f() ( {self.PUSH} ); f', f'echo "x"; g() {{ {self.PUSH}; }}; g', 'echo "x"; f() { rm -rf ~/x; }; f; echo "y"']:
+            self.assertEqual(decision(c), "ask", c)
+            self.assertEqual(guard.decide({"tool": "bash", "command": c, "cwd": ROOT},
+                                          dict(POLICY, push_allow={"remotes": ["origin"], "branches": ["ai/*"]}))[0], "ask", c)
+
+    def test_a_heredoc_body_written_to_a_file_is_not_judged_as_commands(self):
+        body = f"Plan\n{self.PUSH}\ngh pr merge 3\n"
+        for c in [f"cat > $TMPDIR/pr.md <<'E'\n{body}E\ngh pr create --title t --body-file $TMPDIR/pr.md",
+                  f"cat > $TMPDIR/pr.md <<'E'\n{body}E", f"cat >> $TMPDIR/pr.md <<'E'\n{body}E\n", f"tee $TMPDIR/n.txt <<'E'\n{body}E",
+                  f"cat > \"$TMPDIR/pr.md\" <<'Body_1'\n{body}Body_1\ngh pr create --fill\nrm $TMPDIR/pr.md"]:
+            self.assertNotIn(self.rule(c), ("git push *", "gh pr merge*"), c)
+        c = f"cat > $TMPDIR/pr.md <<'E'\n{body}E"
+        self.assertEqual(decision(c), "allow")
+        self.assertEqual(self.rule(f"cat > $TMPDIR/pr.md <<'E'\n{body}E\ngh pr create --title t"), "gh pr create*")
+
+    def test_a_body_that_something_can_run_still_asks(self):
+        body = f"{self.PUSH}\n"
+        for c in [f"cat > s.sh <<'E'\n{body}E\nbash s.sh", f"cat > s.sh <<'E'\n{body}E\nsh s.sh", f"cat > s.sh <<'E'\n{body}E\nzsh s.sh",
+                  f"cat > s.sh <<'E'\n{body}E\n. ./s.sh", f"cat > s.sh <<'E'\n{body}E\nsource s.sh", f"cat > s.sh <<'E'\n{body}E\nchmod +x s.sh && ./s.sh",
+                  f"cat > s.sh <<'E'\n{body}E\n./s.sh", f"cat > $TMPDIR/s.sh <<'E'\n{body}E\n$TMPDIR/s.sh", f"cat > s.py <<'E'\n{body}E\npython3 s.py",
+                  f"cat > s.sh <<'E'\n{body}E\nenv bash s.sh", f"cat > s.sh <<'E'\n{body}E\nxargs -a s.sh -0 echo", f"cat > s.sh <<'E'\n{body}E\nopen s.sh",
+                  f"cat > s.sh <<'E'\n{body}E\ngit rebase --exec ./s.sh HEAD~1", f"cat > s.sh <<'E'\n{body}E\ngh alias set x '!sh s.sh'",
+                  f"cat > s.sh <<'E'\n{body}E\nnode s.js", f"cat > s.sh <<'E'\n{body}E\nmake -f s.sh",
+                  f"cat > s.sh <<'E' | python3 -\n{body}E", f"cat <<'E' | bash\n{body}E", f"cat > s.sh <<'E' && bash s.sh\n{body}E",
+                  f"cat > s.sh <<'E'; bash s.sh\n{body}E", f"cat > s.sh <<'E' & \n{body}E", f"tee s.sh <<'E' | sh\n{body}E",
+                  f"cat > s.sh <<'E'\n{body}E\n{self.PUSH}", f"cat > s.sh <<'E'\n{body}E\necho $({self.PUSH})", f"cat > s.sh <<'E'\n{body}E\necho `{self.PUSH}`",
+                  f"cat > s.sh <<'E'\n{body}E\necho x; {self.PUSH}", f"cat > s.sh <<E\n{body}E", f"cat > s.sh <<\"E\"\n{body}E",
+                  f"cat > s.sh <<'E'\n{body}", f"cat > s.sh <<'E'\n{body}E x", f"cat > s.sh <<'E'\n{body} E\n", f"cat > s.sh <<'E'\nE\n{body}E",
+                  f"cat > .git/hooks/pre-push <<'E'\n{body}E\ngit status", f"cat > s.sh <<'E'\n{body}E\n# it's\n{self.PUSH}",
+                  f"echo \"\ncat > f <<'E'\n\" ; {self.PUSH} ; echo \"\nE\n\"", f"echo '\ncat > f <<'E'\n' ; {self.PUSH} ; echo '\nE\n'",
+                  f"cat <<EOF\ncat > f <<'E'\n$({self.PUSH})\nE\nEOF", f"cat > s.sh <<'E'\n{body}E\n\\\nbash s.sh", f"cat > s.sh <<'E'\n{body}E\nbash\\\n s.sh"]:
+            self.assertEqual(decision(c), "ask", c)
+
+    def test_plain_cat_to_the_screen_is_still_judged(self):
+        self.assertEqual(decision(f"cat <<'E'\n{self.PUSH}\nE"), "ask")
+        self.assertNotEqual(decision("cat <<'E'\ngh pr merge 3\nE"), "allow")  # (deny from the merge gate without a report)
+
+
+class ScriptsUnderProtectedPaths(unittest.TestCase):
+    """Criterion 10: running a script that sits under protected_paths is not a write to it. A write to a protected path, scope.py,
+    the installer and anything but `python3|python [no-value flags] <script>` still ask."""
+    D = "$TMPDIR/d"
+
+    def protected(self, c):
+        return guard.protected(c, POLICY, ROOT)
+
+    def test_running_a_protected_script_and_writing_elsewhere_does_not_ask(self):
+        for c in [f"python3 -I {ROOT}/core/guard/render_gate.py {self.D}/criteria.md && cp {self.D}/criteria.md {self.D}/criteria.shown.md",
+                  f"python3 -I core/guard/render_gate.py {self.D}/c.md && cp {self.D}/c.md {self.D}/c.shown.md",
+                  f"python3 core/guard/run_json.py x > {self.D}/out.json", f"python -I -u -B -E -s -S core/guard/render_gate.py x > {self.D}/o",
+                  f"python3 {ROOT}/core/guard/review_report.py a b | tee {self.D}/r.txt", f"python3 -I core/guard/guard.py < in.json > {self.D}/o.json",
+                  f"D={self.D}; mkdir -p $D && python3 -I {ROOT}/core/guard/render_gate.py $D/c.md && cp $D/c.md $D/c.shown.md"]:
+            self.assertIsNone(self.protected(c), c)
+            self.assertEqual(decision(c), "allow", c)
+
+    def test_writes_to_a_protected_path_still_ask(self):
+        for c in ["cp x core/guard/a.py", "sed -i s/a/b/ core/policy.json", f"cp x {ROOT}/core/guard/a.py", "echo x > core/policy.json",
+                  f"python3 -I core/guard/render_gate.py x && cp x core/guard/render_gate.py", "python3 core/guard/x.py && cp y core/guard/x.py",
+                  f"python3 core/guard/x.py > core/policy.json", f"python3 core/guard/x.py core/policy.json > {self.D}/o", f"python3 -I core/guard/x.py; rm core/guard/x.py",
+                  f"python3 -E -s core/guard/x.py > {self.D}/o && echo y > core/policy.json", f"python3 core/guard/x.py && mv y core/guard/x.py",
+                  f"python3 core/guard/x.py && tee core/guard/x.py < y", f"python3 core/guard/x.py {self.D}/o ; sed -i s/a/b/ core/guard/x.py"]:
+            self.assertEqual(self.protected(c) is None, False, c)
+            self.assertEqual(decision(c), "ask", c)
+
+    def test_the_installer_scope_and_build_keep_asking(self):
+        for c in [f"python3 -I install.py > {self.D}/o", f"python3 {ROOT}/install.py --dry-run > {self.D}/o", f"python3 install.py && cp x {self.D}/y",
+                  f"python3 {ROOT}/install.sh x > {self.D}/o", f"python3 core/guard/scope.py add x > {self.D}/o", f"python3 -I {ROOT}/core/guard/scope.py show x > {self.D}/o",
+                  f"python3 build/policy.json > {self.D}/o", f"python3 {ROOT}/build/guard.py > {self.D}/o"]:
+            self.assertEqual(decision(c), "ask", c)
+
+    def test_other_interpreter_shapes_fail_closed(self):
+        for c in [f"python3 -m core/guard/x.py > {self.D}/o", f"python3 -W ignore core/guard/x.py > {self.D}/o",
+                  f"python3 -X dev core/guard/x.py > {self.D}/o", f"python3 -c 'import core/guard/x.py' > {self.D}/o", f"python3 -O core/guard/x.py > {self.D}/o",
+                  f"python3 core/guard/x.py core/guard/y.py > {self.D}/o", f"bash core/guard/x.sh > {self.D}/o", f"node core/guard/x.js > {self.D}/o",
+                  f"./core/guard/x.py > {self.D}/o", f"cat core/guard/x.py > {self.D}/o && python3x core/guard/y.py", f"sudo python3 core/guard/x.py > {self.D}/o",
+                  f"python3 -I -- core/guard/x.py > {self.D}/o", f"python3 -I core/guard/x.py > {self.D}/o && python3 -I {ROOT}/core/policy.json"]:
+            self.assertEqual(decision(c), "ask", c)
 
 
 class FailsClosed(unittest.TestCase):
