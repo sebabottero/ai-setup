@@ -537,12 +537,22 @@ def check_report(directory, policy, branch, head, no_review, rule="merge-reviewe
 def gh_pr_info(arg, directory):
     """headRefName / headRefOid / baseRefName of the PR `gh pr merge` would merge, or None when gh cannot say."""
     cmd = ["gh", "pr", "view"] + ([arg] if arg else []) + ["--json", "headRefName,headRefOid,baseRefName"]
+    key, timeout = ("view", arg, directory), 5
+    if BUDGET:  # autonomous mode: one deadline for every gh call, and a PR is looked up once
+        if key in BUDGET.cache:
+            return BUDGET.cache[key]
+        timeout = min(5, BUDGET.left())
+        if timeout < MIN_LEFT:
+            return None
     try:
-        run = subprocess.run(cmd, cwd=directory, capture_output=True, text=True, timeout=5)
+        run = subprocess.run(cmd, cwd=directory, capture_output=True, text=True, timeout=timeout)
         info = json.loads(run.stdout) if run.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
-        return None
-    return info if isinstance(info, dict) and {"headRefName", "headRefOid", "baseRefName"} <= set(info) else None
+        info = None
+    info = info if isinstance(info, dict) and {"headRefName", "headRefOid", "baseRefName"} <= set(info) else None
+    if BUDGET:
+        BUDGET.cache[key] = info
+    return info
 
 
 def positional(args, with_value):
@@ -735,6 +745,8 @@ def session_start(event):
     if not session:
         return None
     path = os.path.join(sessions_dir(), re.sub(r"[^\w.-]", "_", str(session))[:80])
+    if os.path.isdir(path):  # autonomous mode keeps the marker in a folder per session: the start time moves inside it
+        path = os.path.join(path, "start")
     try:
         with open(path) as f:
             return float(f.read().strip())
@@ -745,9 +757,9 @@ def session_start(event):
         os.makedirs(sessions_dir(), exist_ok=True)
         with open(path, "x") as f:  # "x": two hooks racing keep the first time
             f.write(repr(now))
-        for old in os.listdir(sessions_dir()):  # forget sessions older than 30 days
+        for old in os.listdir(sessions_dir()):  # forget sessions older than 30 days (a session folder is not a start file)
             full = os.path.join(sessions_dir(), old)
-            if time.time() - os.path.getmtime(full) > 30 * 86400:
+            if not os.path.isdir(full) and time.time() - os.path.getmtime(full) > 30 * 86400:
                 os.remove(full)
         return now
     except FileExistsError:
@@ -1166,6 +1178,452 @@ def judge(event, policy):
     return "allow", "", "-"
 
 
+# --- autonomous mode (Claude Code) ---------------------------------------------------------------------------------------
+# `/autonomo` as the first word of the user's own prompt makes the UserPromptSubmit hook write a marker file; while it exists
+# every ask becomes an allow, logged as `auto`, except the deny list below. No tool call can touch the marker: the OS sandbox
+# is the wall for Bash, this text check is the seatbelt (obfuscated commands get through: see KnownGaps in the tests).
+MARKER_TTL = 24 * 3600  # an older marker counts as off (a forgotten one must not outlive --resume)
+# the deny set is built in: a layer's policy `autonomous` only adds to it, and a missing or broken key changes nothing
+DENY_COMMANDS = ["git push --force*", "git push -f*", "git push * --force*", "git push * -f*", "git branch -D *", "git branch -d *",
+                 "git branch --delete *", "git push --delete *", "git push * --delete *", "git push * -d *", "git tag -d *",
+                 "git tag --delete *", "gh repo delete*", "gh secret *", "gh auth *"]
+DENY_DEV_DIRS = ["keys"]  # folders of dev_root that are never read
+PUSH_LONG = ("--force", "--force-with-lease", "--force-if-includes", "--delete", "--mirror", "--prune", "--all")
+MAIN_BRANCHES = ("main", "master")
+OPAQUE_ASKS = ("pipe-to-shell", "inline-code", "git-alias")  # asks the guard raises because it cannot read what would run
+# the interpreters that can run the hook script (or code that imports it)
+INTERPRETER = re.compile(r"(?<![\w./-])(?:python3?|node|ruby|perl|bash|sh|zsh|source|exec|eval)(?![\w-])|(?:^|[;&|]\s*)\.\s")
+HEREDOC = re.compile(r"(?m)^(?P<pre>[^\n]*?)(?P<hd><<-?[ \t]*(?P<q>['\"]?)(?P<w>\w+)(?P=q))(?P<rest>[^\n]*)\n(?P<body>(?s:.*?))\n[ \t]*(?P=w)[ \t]*(?=\n|$)")
+RUNS_STDIN = r"(?:\S*/)?(?:python[\d.]*|node|ruby|perl|bash|sh|zsh)"
+# a tool that only checks the hook file (py_compile, bash -n, node --check) is not the interpreter that runs it
+LINT = re.compile(r"python3?\s+(?:-\S+\s+)*-m\s+(?:py_compile|pyflakes|flake8|pylint|black|ruff|mypy|pytest|compileall)\b|\b(?:bash|sh|zsh)\s+-n\b|\bnode\s+--check\b")
+READ_VERBS = {"sort", "uniq", "awk", "gawk", "cut", "du", "file", "stat", "find", "tr", "od", "xxd"}  # reads, unless UNSAFE_READ says they write
+UNSAFE_READ = re.compile(r"\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls|o)\b|--output|system\(|>\s*[\"'$/~]|\|\s*[\"']")
+CI_TIMEOUT = 6  # seconds for ALL the gh calls of one decision: the PreToolUse hook is killed at 10, and a hook that times out lets the merge run
+MIN_LEFT = 0.3  # less than this is left of the budget: not worth starting a call
+
+
+class Budget:
+    """One deadline for the `gh pr view` and `gh pr checks` calls of one decide() in autonomous mode, plus what they answered."""
+    def __init__(self, seconds):
+        self.end, self.cache = time.monotonic() + seconds, {}
+
+    def left(self):
+        return self.end - time.monotonic()
+
+
+BUDGET = None  # set by decide() while the marker exists
+MARKER_WHY = "autonomous mode state (~/.ai-setup) is written only by the /autonomo prompt hook, never by a tool call"
+
+
+def _session_id(session):
+    sid = re.sub(r"[^\w.-]", "_", str(session or ""))[:80]
+    return None if sid in ("", ".", "..") else sid
+
+
+def marker_path(session):
+    """<sessions_dir>/<session_id>/autonomous, or None (no session id, or AI_SETUP_SESSIONS_DIR=off)."""
+    base, sid = sessions_dir(), _session_id(session)
+    return os.path.join(base, sid, "autonomous") if base and base != "off" and sid else None
+
+
+def autonomous_on(session):
+    path = marker_path(session)
+    try:
+        return bool(path) and os.path.isfile(path) and time.time() - os.path.getmtime(path) < MARKER_TTL
+    except OSError:
+        return False
+
+
+def decisions_path(session, policy=None):
+    """Where the agent logs the decisions it took alone: <dev_root>/logs/decisions/<session_id>.md (AI_SETUP_DECISIONS_DIR overrides the folder)."""
+    base = os.environ.get("AI_SETUP_DECISIONS_DIR")
+    if not base:
+        try:
+            dev = layers.dev_root(load() if policy is None else policy)
+        except (OSError, ValueError):
+            dev = "~"
+        base = os.path.join(os.path.expanduser(dev), "logs", "decisions")
+    return os.path.join(base, (_session_id(session) or "unknown") + ".md")
+
+
+def _plain(text):
+    """The text as the shell would read it: quotes and backslashes gone, $HOME and the home folder as ~, lower case."""
+    return normalize(re.sub(r"""['"\\]""", "", str(text))).lower()
+
+
+def _inside_any(path, folders):
+    import scope
+    return any(scope._inside(p, f) for p in (os.path.normpath(path), os.path.realpath(path)) for f in folders)
+
+
+def _state_folders(sub=""):
+    """~/.ai-setup[/sub] and, for sessions, the configured sessions dir: as written and with links resolved."""
+    found = [os.path.expanduser(os.path.join("~/.ai-setup", sub))]
+    if sub == "sessions" and sessions_dir() and sessions_dir() != "off":
+        found.append(os.path.expanduser(sessions_dir()))
+    return [f(p) for p in found for f in (os.path.normpath, os.path.realpath)]
+
+
+def _sessions_mentions():
+    """Spellings of the sessions folder in a plain (lower case, ~) command text."""
+    home = os.path.expanduser("~")
+    found = {".ai-setup/sessions"}
+    if sessions_dir() and sessions_dir() != "off":
+        for p in (sessions_dir(), os.path.realpath(sessions_dir())):
+            found |= {os.path.expanduser(p).lower(), os.path.expanduser(p).replace(home, "~").lower()}
+    return {m for m in found if m}
+
+
+def marker_edit(path, cwd=None):
+    """A reason (deny) when an Edit / Write / NotebookEdit target is inside the sessions folder, else None."""
+    raw = os.path.expanduser(path or "")
+    full = raw if os.path.isabs(raw) else os.path.join(cwd or os.getcwd(), raw)
+    return MARKER_WHY if raw and _inside_any(full, _state_folders("sessions")) else None
+
+
+def _glob_hits(path, folders):
+    """True when a path with glob characters could name one of the folders or something inside it (a leading dot needs a literal dot)."""
+    wp = [c for c in os.path.normpath(path).split("/") if c]
+    for folder in folders:
+        fp = [c for c in folder.split("/") if c]
+        n = min(len(wp), len(fp))
+        if n and all(fnmatch.fnmatchcase(fc.lower(), wc.lower()) and (not fc.startswith(".") or wc.startswith(".")) for fc, wc in zip(fp[:n], wp[:n])):
+            return True
+    return False
+
+
+def _word_in_folders(word, here, cwd, folders):
+    """A command word (or the value after an `=`) that names a path inside one of the folders, glob and $HOME / ~ spellings included."""
+    for part in [word] + word.split("=")[1:]:
+        path = os.path.expanduser(normalize(re.sub(r"^\d*>>?", "", part)))
+        if "$" in path or not path:
+            continue
+        full = path if os.path.isabs(path) else os.path.join(here or cwd or "/", path)
+        if GLOB.search(full):
+            if _glob_hits(full, folders):
+                return True
+        elif _inside_any(full, folders):
+            return True
+    return False
+
+
+def _writes_only_by_redirect(text, policy):
+    """echo / printf, or a read-only command with a redirection: its arguments are data, only the redirection target is written."""
+    words = shell_words(text)
+    return os.path.basename(words[0] if words else "") in ("echo", "printf") or read_only(re.sub(r"\d*>>?\s*\S+", " ", text), policy)
+
+
+def marker_write(event, policy):
+    """A reason (deny) when the call could write, move or delete the marker (or anything in ~/.ai-setup) or run the hook that writes it.
+    Reads stay allowed. Without the marker only the sessions folder is guarded by text; a word that is a path in ~/.ai-setup always counts.
+    Text that is only data (a commit message, a heredoc, echo's arguments, git / gh arguments) is not a write."""
+    if event.get("tool") == "mcp":
+        if re.match(r"(?:read|get|list|search|view)", str(event.get("name", "")).rsplit(".", 1)[-1], re.I):
+            return None
+        text = _plain(event.get("input") or "")
+        return MARKER_WHY if any(m in text for m in _sessions_mentions()) else None
+    command, cwd = event.get("command", ""), event.get("cwd")
+    body, inner = split_code(command)  # data heredoc bodies are cut out; $(...), backticks, <(...) and rebase --exec run as commands
+    plain = _plain(" ".join([body] + inner))
+    folders = _state_folders() + _state_folders("sessions")
+    mentions = _sessions_mentions()
+    cwd_inside = bool(cwd) and _inside_any(cwd, folders)
+    if not (cwd_inside or GLOB.search(plain) or ".ai-s" in plain or "autonomous_mode" in plain or any(m in plain for m in mentions)):
+        return None  # fast path: nothing in the text or the folder points at the state
+    for text in inner:
+        why = marker_write({**event, "command": text}, policy)
+        if why:
+            return why
+    if read_only(body, policy):
+        return None
+    broad = [".ai-setup"] if autonomous_on(event.get("session")) else []  # under the marker any mention of the tool home in code counts
+    joined = []
+    checked = {m.group(1) for m in re.finditer("(?:" + LINT.pattern + r")\s+(?:-\S+\s+)*(\S+)", _plain(body))}  # files a lint tool only reads
+    for seg, here in segments_in(expand_assigned(body), cwd):
+        if not seg.real:
+            continue
+        text = str(seg)
+        words = seg.words or shell_words(text)
+        first = os.path.basename(words[0]) if words else ""
+        listed = read_only(text, policy)
+        if listed and first != "cd":
+            continue
+        plain_seg = _plain(text)
+        reads = first in READ_VERBS and not UNSAFE_READ.search(text)
+        data_only = reads or first in ("echo", "printf", "cp") or (first in ("git", "gh") and not re.search(r"\balias|\s-c\s", text))
+        if "autonomous_mode" in plain_seg and not data_only and not LINT.search(plain_seg) and plain_seg.strip() not in checked and (INTERPRETER.search(plain_seg) or "autonomous_mode" in _plain(words[0] if words else "")):
+            return "the hook that creates the autonomous-mode marker is run only by Claude Code on the user's own prompt"
+        if listed:
+            joined.append(plain_seg)  # a cd: the folder it goes to may hold the target of a later relative path
+            continue
+        targets = write_targets(text) if reads or first == "cp" or _writes_only_by_redirect(text, policy) else words
+        if any(_word_in_folders(w, here, cwd, folders) for w in targets):
+            return MARKER_WHY
+        if here and not reads and _inside_any(here, folders):
+            return MARKER_WHY  # a write from inside ~/.ai-setup (cd ~/.ai-setup/sessions/x && touch autonomous)
+        if not data_only:
+            joined.append(plain_seg)
+            if any(m in plain_seg for m in broad):
+                return MARKER_WHY
+    text = " ; ".join(joined)
+    if any(m in text for m in mentions) or (".ai-setup" in text and re.search(r"\bautonomous\b|sessions", text)):
+        return MARKER_WHY
+    return None
+
+
+def _current_branch(directory):
+    return review_report.git(directory, "symbolic-ref", "-q", "--short", "HEAD") if directory else None
+
+
+def _git_parts(words):
+    """(subcommand, its words, True when git options came first) for a `git ...` word list."""
+    j = 1
+    while j < len(words) and words[j].startswith("-"):
+        j += 2 if words[j] in GIT_OPTS_WITH_VALUE else 1
+    return (words[j] if j < len(words) else None), words[j + 1:], j > 1
+
+
+def _clustered(args, letters):
+    return any(w.startswith("-") and not w.startswith("--") and re.search(letters, w[1:]) for w in args)
+
+
+def _push_problem(args, here, had_options):
+    """Why a `git push` is never run unasked in autonomous mode: force, deletion, mirror, a +ref / :ref, main / master, or a bare push from main."""
+    for w in args:
+        name = w.split("=")[0]
+        if w.startswith("--") and len(name) >= 4 and any(full.startswith(name) for full in PUSH_LONG):
+            return "a force, delete, mirror, prune or all-refs push"
+        if not w.startswith("--") and w.startswith("-") and re.search(r"[fd]", w[1:]):
+            return "a force or delete push (-f / -d)"
+    refs = [w for w in args if not w.startswith("-")]
+    specs = refs[1:]
+    branch = None if had_options else _current_branch(here)
+    for spec in specs:
+        if spec[:1] in ("+", ":") or re.search(r"[*?\[$`]", spec):
+            return "a forced, deleting, wildcard or unreadable refspec"
+        src, _, dst = spec.partition(":")
+        dst = (dst or src).removeprefix("refs/heads/")
+        if dst in MAIN_BRANCHES or (dst == "HEAD" and branch in (None, *MAIN_BRANCHES)):
+            return "a push to main / master"
+    if not specs and branch in (None, *MAIN_BRANCHES):
+        return "a push of main / master or of a branch it cannot tell"
+    return None
+
+
+def ci_green(directory, pr, repo=None):
+    """True when `gh pr checks` says every check passed (exit 0); anything else, a spent budget, or gh not running, is not green.
+    The answer is kept for the rest of the decision, so a PR named twice is checked once."""
+    if not directory:
+        return False
+    key = ("checks", pr, repo, directory)
+    if BUDGET and key in BUDGET.cache:
+        return BUDGET.cache[key]
+    timeout = BUDGET.left() if BUDGET else CI_TIMEOUT
+    if timeout < MIN_LEFT:
+        return False
+    cmd = ["gh", "pr", "checks"] + ([pr] if pr else []) + (["-R", repo] if repo else [])
+    try:
+        green = subprocess.run(cmd, cwd=directory, capture_output=True, text=True, timeout=timeout).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        green = False
+    if BUDGET:
+        BUDGET.cache[key] = green
+    return green
+
+
+def _substitutions(text):
+    """The command texts inside $(...), backticks, <(...) and >(...): they run, also inside double quotes. Single quotes keep them as text."""
+    found, i, n, single, double = [], 0, len(text), False, False
+    while i < n:
+        c = text[i]
+        if c == "\\" and not single:
+            i += 2
+        elif single:
+            single, i = c != "'", i + 1
+        elif c == "'" and not double:  # inside double quotes a single quote is just a character
+            single, i = True, i + 1
+        elif c == '"':
+            double, i = not double, i + 1
+        elif c == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                j += 2 if text[j] == "\\" else 1
+            found.append(text[i + 1:j])
+            i = j + 1
+        elif text[i:i + 2] in ("$(", "<(", ">("):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                depth += (text[j] == "(") - (text[j] == ")")
+                j += 1
+            found.append(text[i + 2:j - 1 if depth == 0 else j])
+            i = j
+        else:
+            i += 1
+    return found
+
+
+def _runs_body(pre, rest):
+    """True when the heredoc that starts after `pre` is fed to a shell or an interpreter (its body is code), or piped into one."""
+    words = shell_words(re.split(CONNECTOR, pre)[-1])
+    k = 0
+    while k < len(words) and (re.match(r"^\w+=", words[k]) or os.path.basename(words[k]) in WRAPPERS - {"bash", "sh", "zsh"}):
+        k += 1
+    first = os.path.basename(words[k]) if k < len(words) else ""
+    return bool(re.fullmatch(RUNS_STDIN, first) or re.search(r"\|\s*" + RUNS_STDIN + r"\b", rest))
+
+
+def split_code(command):
+    """(command with the data heredoc bodies cut out, inner command texts that run): the body of a heredoc fed to cat, git, tee... is
+    text (and only an unquoted delimiter lets $(...) in it run); a body fed to a shell or an interpreter stays in the text as code.
+    The inner texts are the $(...), backtick and <(...) contents and the commands of `git rebase -x / --exec`."""
+    inner = []
+
+    def cut(m):
+        if _runs_body(m.group("pre"), m.group("rest")):
+            return m.group(0)
+        if not m.group("q"):
+            inner.extend(_substitutions(m.group("body")))
+        return m.group("pre") + m.group("hd") + m.group("rest")
+
+    text = HEREDOC.sub(cut, command)
+    inner += _substitutions(text)
+    for seg in segments(text):
+        words = seg.words or shell_words(str(seg))
+        if words[:1] == ["git"]:
+            sub, args, _ = _git_parts(words)
+            if sub == "rebase":
+                inner += [args[k + 1] for k, w in enumerate(args[:-1]) if w in ("-x", "--exec")] + [w[7:] for w in args if w.startswith("--exec=")]
+    return text, inner
+
+
+def _command_texts(command, depth=0):
+    yield command
+    if depth < MAX_DEPTH:
+        for m in INNER.finditer(command):
+            yield from _command_texts(m.group(2) if m.group(1) else m.group(4), depth + 1)
+        for inner in split_code(command)[1]:
+            yield from _command_texts(inner, depth + 1)
+
+
+def _deny_segment(seg, here, cwd, policy):
+    text, words = str(seg), shell_words(str(seg))
+    extra = policy.get("autonomous") if isinstance(policy.get("autonomous"), dict) else {}
+    added = extra.get("deny_commands") if isinstance(extra.get("deny_commands"), list) else []
+    globs = DENY_COMMANDS + [g for g in added if isinstance(g, str)]
+    if any(fnmatch.fnmatchcase(text, g) or fnmatch.fnmatchcase(text, g.rstrip(" *")) for g in globs):
+        return f"'{text}' is on the autonomous mode deny list"
+    why = None
+    if words[:1] == ["git"]:
+        sub, args, had_options = _git_parts(words)
+        if sub == "push":
+            why = _push_problem(args, here, had_options)
+        elif sub in ("branch", "tag") and (_clustered(args, "d|D") or any(w.startswith("--del") and len(w) >= 5 for w in args)):
+            why = f"deleting a {sub}"
+        elif sub == "update-ref" and _clustered(args, "d"):
+            why = "deleting a ref"
+    elif words[:2] == ["gh", "api"]:
+        explicit = re.search(r"(?:-X\s*|--method[\s=]\s*)([A-Za-z]+)", text)
+        method = explicit.group(1).upper() if explicit else "POST" if re.search(r"\s(?:-f|-F|--field|--raw-field|--input)\b", text) else "GET"
+        if method == "DELETE":
+            why = "a DELETE through gh api"
+        elif method != "GET" and re.search(r"/(?:merge|secrets|refs)\b", text):
+            why = "a change to a merge, a secret or a ref through gh api"
+        elif re.search(r"\bgraphql\b", text) and re.search(r"mergePullRequest|enablePullRequestAutoMerge|deleteRef|createRef|updateRef", text):
+            why = "a merge or ref mutation through gh api graphql"
+    if why:
+        return f"'{text}' is {why}: never run unasked in autonomous mode"
+    dev = os.path.expanduser(layers.dev_root(policy))
+    dirs = extra.get("deny_dev_dirs") if isinstance(extra.get("deny_dev_dirs"), list) else []
+    folders = [os.path.join(dev, d) for d in DENY_DEV_DIRS + [d for d in dirs if isinstance(d, str)]]
+    folders = [f(p) for p in folders for f in (os.path.normpath, os.path.realpath)]
+    if any(_word_in_folders(w, here, cwd, folders) for w in words):
+        return "a path in the keys folder of the work root: never read in autonomous mode"
+    return None
+
+
+GIT_HIDES_PUSH = re.compile(r"\bgit\b[^;&|\n]*?(?:\s-c\s*alias\.|\s-c\s*remote\.[^\s=]*\.push|\sconfig\b[^;&|\n]*\bremote\.[^\s=]*\.push)", re.I)
+
+
+def raw_deny(command, policy, cwd):
+    """The deny list over the raw text, wherever a git / gh word sits in it (echo git push --force | sh, a list-form subprocess call):
+    for the asks the guard raises because it cannot read what runs. Also an inline git alias or a remote.*.push setting, which hide a push."""
+    plain = re.sub(r"""['"\\]""", "", command)
+    if GIT_HIDES_PUSH.search(plain):
+        return "an inline git alias or a remote.*.push setting hides which refs a push moves: never run unasked in autonomous mode"
+    words = [w for w in re.split(r"[\s,\[\](){}]+", plain) if w]
+    for i, w in enumerate(words):
+        if os.path.basename(w) in ("git", "gh"):
+            fragment = []
+            for x in words[i:]:
+                if re.search(r"[;&|]", x):
+                    break
+                fragment.append(x)
+            why = _deny_segment(" ".join(fragment), cwd, cwd, policy)
+            if why:
+                return why
+    return None
+
+
+def autonomous_deny(command, policy, cwd):
+    """A reason when the command line holds something autonomous mode never runs unasked, else None."""
+    if GIT_HIDES_PUSH.search(re.sub(r"""['"\\]""", "", command)):
+        return raw_deny(command, policy, cwd)
+    texts = list(_command_texts(command))
+    for text in texts:
+        for seg, here in segments_in(expand_assigned(text), cwd):
+            why = _deny_segment(seg, here, cwd, policy)
+            if why:
+                return why
+    for text in texts:  # only when nothing else denied: this one runs `gh`
+        for seg, here in segments_in(expand_assigned(text), cwd):
+            words = shell_words(str(seg))
+            if words[:3] == ["gh", "pr", "merge"]:
+                rest = words[3:]
+                repo = next((rest[i + 1] for i, w in enumerate(rest[:-1]) if w in ("-R", "--repo")), None)
+                if not ci_green(here, (positional(rest, GH_MERGE_VALUE_OPTS) or [None])[0], repo):
+                    return f"'{seg}': a merge needs green CI (gh pr checks passed) in autonomous mode; it is not green, the gh calls did not finish inside their {CI_TIMEOUT} s budget, or it could not be checked"
+    return None
+
+
+def merge_problem(reason, rule):
+    """A reason when the merge gate's ask means the merge was not properly checked (no report, no way to tell, or a verdict that is not PASS)."""
+    if rule in ("merge-without-review", "merge-unchecked") or (rule in GATE_RULES + ("merge-reviewed",) and "could not check" in reason):
+        return "the merge gate could not check the review report"
+    verdict = re.search(r"verdict (.+?) \[report:", reason)
+    if verdict and verdict.group(1).strip().upper() != "PASS":
+        return f"the review report verdict is {verdict.group(1).strip()}, not PASS"
+    return None
+
+
+def autonomous_verdict(event, policy, decision, reason, rule):
+    """(decision, reason, rule, risk): judge()'s answer after autonomous mode. `risk` is set only for an ask turned into an allow
+    (the `auto` line carries it). Marker writes deny with or without the marker; the rest needs the marker."""
+    if decision == "deny":
+        return decision, reason, rule, None
+    why = marker_write(event, policy)
+    if why:
+        return "deny", why, "autonomous-marker", None
+    if not autonomous_on(event.get("session")):
+        return decision, reason, rule, None
+    bash_event = event.get("tool") == "bash"
+    why = None
+    if decision == "ask":
+        if rule == "secret-glob":
+            why = "a glob that could expand to a secret file"
+        else:
+            why = merge_problem(reason, rule)
+    if not why and bash_event:
+        why = autonomous_deny(event.get("command", ""), policy, event.get("cwd"))
+        if not why and decision == "ask" and rule in OPAQUE_ASKS:
+            why = raw_deny(event.get("command", ""), policy, event.get("cwd"))
+    if why:
+        return "deny", why, "autonomous-deny", None
+    if decision == "ask" and rule != "protected_paths":  # the setup's own rules (guard, hooks, policy, build/, installer, plugins) always ask
+        return "allow", reason, rule, risk_of("ask", rule)
+    return decision, reason, rule, None
+
+
 def log_decision(tool, decision, rule):
     """One line per decision in AI_SETUP_GUARD_LOG (default ~/.ai-setup/guard.log; "off" disables): time, tool, decision, rule.
     The command is never written, it may hold a secret. A log that cannot be written must not change the decision."""
@@ -1268,11 +1726,19 @@ def decide(event, policy=None, log=False, outcome=None):
     An ask that carries a tool_use_id leaves a pending marker (outcomes.py) so a later hook can record how it ended;
     outcome="unknown" is for an adapter that never hears the answer: the ask is followed by that line at once."""
     policy = policy or load()
-    decision, reason, rule = judge(event, policy)
+    global BUDGET
+    BUDGET = Budget(CI_TIMEOUT) if autonomous_on(event.get("session")) else None  # without the marker the merge gate keeps its own limits
+    try:
+        decision, reason, rule = judge(event, policy)
+        decision, reason, rule, auto = autonomous_verdict(event, policy, decision, reason, rule)
+    finally:
+        BUDGET = None
     reason = labelled(decision, reason, rule)
     if log:
         log_decision(event.get("tool", "?"), decision, rule)
-        hit = notable(event, policy, decision, rule)
+        hit = None if auto else notable(event, policy, decision, rule)  # an auto line replaces the "ran" line
+        if auto:
+            write_action_line(event.get("session"), auto, "auto", rule, action_text(event, reason))
         if hit:
             log_action(event, decision, *hit, reason)
             if decision == "ask":

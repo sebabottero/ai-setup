@@ -24,7 +24,8 @@ def main():
                "transcript": event.get("transcript_path"), "tool_use_id": event.get("tool_use_id")}
     elif tool.startswith("mcp__"):
         _, server, name = tool.split("__", 2)
-        ask = {"tool": "mcp", "name": f"{server}.{name}", "session": event.get("session_id"), "tool_use_id": event.get("tool_use_id")}
+        ask = {"tool": "mcp", "name": f"{server}.{name}", "session": event.get("session_id"), "tool_use_id": event.get("tool_use_id"),
+               "input": json.dumps(event.get("tool_input", {}), default=str)}  # judged only for the autonomous-mode marker path
     else:
         return
     reply(*guard.decide(ask, log=True))

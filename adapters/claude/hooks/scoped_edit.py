@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse / PostToolUse hook for Edit | Write | MultiEdit | NotebookEdit: scoped approvals for protected paths
 inside a ticket worktree (core/guard/scope.py holds the logic and the rules). Installed as a symlink, so it finds core/ in the repo.
-  PreToolUse    `ask` or `allow` for a protected path in a ticket worktree; nothing printed for any other path
+  PreToolUse    `deny` for the autonomous-mode marker folder, `ask` or `allow` for a protected path in a ticket worktree; nothing printed for any other path
   PostToolUse   the tool ran: the ask this hook raised for the scope's exact path becomes a grant (never blocks, never prints)
 A broken hook asks instead of allowing; a hook that does not run at all (uninstalled, crashed interpreter) leaves the normal
 pipeline in charge, see docs/DESIGN.md entry 6."""
@@ -23,9 +23,15 @@ def main(kind):
     if kind[0] == "PostToolUse":
         scope.after(event)
         return
+    import guard
+    target = scope._target(event)
+    why = guard.marker_edit(target, event.get("cwd")) if target else None
+    if why:  # the autonomous-mode marker is written by the prompt hook only: denied, never an ask
+        guard.log_decision("edit", "deny", "autonomous-marker")
+        reply("deny", why)
+        return
     result = scope.check(event)
     if result:
-        import guard
         guard.log_decision("edit", result[0], "scoped-edit")  # the same guard.log line as a Bash decision: usage_report counts it
         reply(*result)
 
