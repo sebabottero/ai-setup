@@ -409,6 +409,11 @@ class NoMarkerFalsePositives(Env):
                 self.assertEqual(self.decision(command, on=True), "allow", command)
 
     def test_real_writes_into_the_tool_home_still_deny(self):
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(os.path.join(home, ".ai-setup"))
+        patcher = mock.patch.dict(os.environ, {"HOME": home})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         for c in ["sort ~/.ai-setup/guard.log > ~/.ai-setup/sorted", "find ~/.ai-setup -delete", "find ~/.ai-setup -name x -exec rm {} \\;", "cp /tmp/x ~/.ai-setup/x",
                   "mv ~/.ai-setup/guard.log /tmp/g.log", "awk '{print}' ~/.ai-setup/guard.log > ~/.ai-setup/x", "cd ~/.ai-setup && cp /tmp/x y",
                   "cd ~/.ai-setup && sort guard.log > out"]:
