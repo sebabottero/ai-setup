@@ -77,6 +77,15 @@ class Flow(unittest.TestCase):
                        "ask me to paste the ticket", "never invent context"):
             self.assertIn(needle, rules)
 
+    def test_stage_3b_commits_and_only_lite_on_claude_code_pushes(self):
+        stage = flat(section(self.text, "## 3b"))
+        self.assertIn("| stage 3b | commit + push `ai/<ticket>` + ci | local commit |", flat(self.text))
+        for needle in ("commit on the ticket branch", "`push_allow`", "claude code only",
+                       "otherwise (opencode, or no `push_allow`) stop after the commit, like full",
+                       "red ci = a stage 3 round, in a new commit (never amend a pushed one)",
+                       "push every later fix commit the same way (no force)", "check its ci again before the pr"):
+            self.assertIn(needle, stage)
+
     def test_the_skill_stays_short(self):
         words = len(self.text.split())
         self.assertLess(words, 2700, f"ticket-flow/SKILL.md grew to {words} words; keep the slimmed flow short")

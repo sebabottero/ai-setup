@@ -136,8 +136,9 @@ A repo opts in with one line in its `AGENTS.md` or `CONTRIBUTING.md`: `Human doc
 ## How it works
 - **`core/`** works for any model and tool. **`adapters/<tool>/`** is what makes each tool work at its best (hooks, plugins,
   sandbox, models). An adapter adds to core and never shadows it: a skill or agent with a core name stops the install.
-- **Permissions** (`policy.json`): `ask_commands` / `ask_mcp_tools` prompt for writes (commit, push, merge, deleting). `allow_commands`
-  let read-only commands run. `deny_files` / `deny_home_dirs` forbid secrets. Ask and deny always win over allow.
+- **Permissions** (`policy.json`): `ask_commands` / `ask_mcp_tools` prompt for writes (push, merge, deleting).
+  `git commit` is a `log_commands` entry: it runs without asking and shows up in the receipt. `allow_commands` let read-only
+  commands run. `deny_files` / `deny_home_dirs` forbid secrets. Ask and deny always win over allow.
 - **`core/guard/guard.py`** decides allow / ask / deny for each command, for every tool. The gaps it cannot see (base64, commands
   built inside a script) are listed in `tests/test_guard.py` (`KnownGaps`). Claude also gets an OS-level sandbox from `policy.json`.
   A command that asks to leave the sandbox is off by default (`sandbox.allow_unsandboxed_commands`). When on, an exit runs

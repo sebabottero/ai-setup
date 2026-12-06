@@ -11,7 +11,7 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
                                + critic (high tier)      bug: failing test first               leaf-verify ‖ sub-review   (4 re-review if changed)
 |<------- strong model ------->|  switch offer |<-------------------- balanced model -------------------->|
 ```
-`‖` = in parallel, in the same turn. At most 2 review rounds per stage, counted separately: a 3rd round is asked at the next gate.
+`‖` = in parallel, in the same turn.
 
 ## Checklist (both modes)
 1. `<dev root>/handoffs/<ticket>/criteria.md` exists. If not, stop and offer `grillme`, which writes it there (lite: ask it for the short form, Goal + 1-3 criteria); then start again at step 1.
@@ -117,9 +117,10 @@ goal, the contract's allowlist (reject what falls outside), out of scope, how to
 
 ## 3b · Commit (lite: + push + CI)
 - Commit on the ticket branch, staging only allowlist paths.
-- **Lite:** if `push_allow` in `{{AI_SETUP}}/build/policy.json` covers `origin` + `ai/*`, push `ai/<ticket>` (no force) and wait for CI (`gh run list --branch ai/<ticket>`); otherwise do not push.
+- **Lite, Claude Code only:** if `push_allow` in `{{AI_SETUP}}/build/policy.json` covers `origin` + `ai/*`, push `ai/<ticket>` (no force) and wait for CI (`gh run list --branch ai/<ticket>`); otherwise (OpenCode, or no `push_allow`) stop after the commit, like full.
 - Red CI = a stage 3 round, in a new commit (never amend a pushed one). No CI: say so.
 - A change asked at Gate 2: full amends; lite adds a fixup commit.
+- Once lite has pushed: push every later fix commit the same way (no force) and check its CI again before the PR.
 
 ## ⛔ GATE 2: handover
 A single message with:
@@ -130,7 +131,7 @@ A single message with:
 5. Commit SHA (lite: branch + CI ✅ / ❌ / none).
 6. What you need from me: push (unless 3b pushed), PR, tracker (not in lite). Wait for my OK even if the guard allows it.
 
-After the OK: push if not pushed, PR (body from the PR template, every section filled). Then stage 4.
+After the OK: push if not pushed, PR. Then stage 4.
 
 ## 4 · Post-PR re-review (only when needed)
 Compare `git rev-parse HEAD^{tree}` with the `Tree:` line of `<dev root>/reviews/<repo>/<branch>.md`.
