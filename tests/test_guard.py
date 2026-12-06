@@ -1624,6 +1624,13 @@ class ReadsOfProtectedPaths(unittest.TestCase):
                   "grep rm core/policy.json > core/guard/guard.py", "git checkout core/policy.json"]:
             self.assertEqual(decision(c), "ask", c)
 
+    def test_touch_is_a_write(self):
+        for c in ["echo `touch core/policy.json`", "$(touch core/guard/guard.py)", "touch core/policy.json", "echo $(touch core/policy.json)",
+                  "cat core/policy.json; touch core/guard/guard.py"]:
+            self.assertEqual(decision(c), "ask", c)
+        for c in ["touch ~/Dev/_scratch/x", "echo `touch ~/Dev/_scratch/x`", "ls core; touch ~/Dev/_scratch/x"]:
+            self.assertEqual(decision(c), "allow", c)
+
     def test_what_hides_a_write_asks(self):
         for c in ["grep rm core/policy.json $(touch core/policy.json)", "grep rm core/policy.json `touch core/policy.json`",
                   "cat core/policy.json <(cp /tmp/x core/policy.json)", "cat core/policy.json & cp /tmp/x core/policy.json",
@@ -1958,6 +1965,24 @@ class PushQuiet(unittest.TestCase):
                   "git push --quiet -u origin ai/x 2>&1 | tail -1", "git push -q -u origin HEAD:ai/x"]:
             self.assertEqual(self.d(c), "allow", c)
 
+    def test_a_shadow_of_git_made_without_a_function_keyword_asks(self):
+        # zsh: functions[git]=... and alias (also -g) change what `git` runs; the push needs the same plain prefix as rebase and gh pr
+        for c in ["functions[git]='command git push origin main'; git push -u origin ai/x", "alias git='echo x'; git push -u origin ai/x",
+                  "alias git='echo x'\ngit push -u origin ai/x", "alias -g push='push origin main'\ngit push -u origin ai/x",
+                  "alias -g push='push origin main'; git push -u origin ai/x", "FOO=1 git push -u origin ai/x", "export X=1; git push -u origin ai/x",
+                  "env git push -u origin ai/x", "command git push -u origin ai/x",
+                  "eval \"$(printf 'git\\050\\051 { :; }')\"; git push -u origin ai/x"]:  # was a KnownGap: eval is a wrapper, so the prefix is not plain
+            self.assertEqual(self.d(c), "ask", c)
+
+    def test_a_function_definition_in_the_line_asks(self):
+        for c in ['function "gh" { :; }; git push -u origin ai/x', "g\\h() { :; }; git push -u origin ai/x", "function $n { :; }; git push -u origin ai/x",
+                  "git() { :; }; git push -u origin ai/x", "${n}() ( :; ); git push -u origin ai/x", "function git { :; }; git push -u origin ai/x",
+                  "fun\\\nction git { command git push origin main; }; git push -u origin ai/x", "git\\\n() { :; }; git push -u origin ai/x", "g\\\nit() { :; }; git push -u origin ai/x", "function\\\n git { :; }; git push -u origin ai/x",
+                  "git () { :; }; git push -u origin ai/x", "'git'() { :; }; git push -u origin ai/x", "f() { :; }; git push -u origin ai/x"]:
+            self.assertEqual(self.d(c), "ask", c)
+        for c in ["git push -u origin ai/x", "git push -q -u origin ai/x 2>&1 | tail -1"]:
+            self.assertEqual(self.d(c), "allow", c)  # no function: as before
+
     def test_everything_else_still_asks(self):
         for c in ["git push -q", "git push --quiet", "git push -q origin", "git push -q -u origin", "git push -q origin main",
                   "git push -q -u origin HEAD", "git push -q --force origin ai/x", "git push -q -f origin ai/x", "git push -qf origin ai/x",
@@ -2023,6 +2048,11 @@ class RebaseOnAiBranch(unittest.TestCase):
         elsewhere = os.path.dirname(self.repo)  # a cd is followed: the branch is the one of the folder the rebase runs in
         self.assertEqual(self.d(f"cd {self.repo} && git rebase origin/main", cwd=elsewhere), "allow")
         self.assertEqual(self.d("git rebase origin/main", cwd=elsewhere), "ask")  # not a repo: the branch is unknown
+
+    def test_a_function_definition_in_the_line_asks(self):
+        for c in ["fun\\\nction git { :; }; git rebase origin/main", "function $n { :; }; git rebase origin/main", "git() { :; }; git rebase origin/main", 'function "git" { :; }; git rebase origin/main',
+                  "g\\it() { :; }; git rebase origin/main", "${n}() ( :; ); git rebase origin/main", "f() { :; }; git rebase origin/main"]:
+            self.assertEqual(self.d(c), "ask", c)
 
     def test_continue_and_abort_in_the_middle_of_a_rebase_go(self):
         self.start_conflict()
@@ -2179,12 +2209,112 @@ class GhPrOnAiBranch(unittest.TestCase):
         # (gh takes the value of -B / -a / -l ... itself), so every word is checked.
         self.assertEqual(self.d("gh pr comment 3 --body '-R'"), "allow")
 
-    @unittest.expectedFailure
-    def test_known_gap_heredoc_body_inside_a_substitution_asks(self):
-        # Over-ask, not a hole: a quoted-delimiter heredoc inside "$(cat <<'EOF' ... EOF)" used as the body asks. Allowing it needs the
-        # body text cut out of a command substitution; every earlier heredoc cut had holes, so it stays an ask until it can be proven.
-        c = "gh pr create --title t --body \"$(cat <<'EOF'\nline one\nEOF\n)\""
-        self.assertEqual(self.d(c), "allow")
+    def pr(self, body, head="gh pr create --title t --body", delim="<<'EOF'", end="EOF", tail="\n)\""):
+        return f"{head} \"$(cat {delim}\n{body}\n{end}{tail}"
+
+    def test_heredoc_body_inside_a_substitution_goes(self):
+        # `"$(cat <<'EOF' ... EOF)"` as the body: the quoted delimiter keeps it text, and nothing in it can end the substitution early
+        for body in ["line one", "line one\n\nline two  \n\ttabbed", "EOF ", "EOFX", "EOF  \nmore", "git push origin main", "gh pr merge 3",
+                     "a function like this is fine", "rm -rf x", "text; more | text && x > y", "50% sure & done", "function f", "name{a}"]:
+            for head in ["gh pr create --title t --body", "gh pr comment 3 --body", "gh pr create --fill --body", "gh pr comment 3 -b"]:
+                self.assertEqual(self.d(self.pr(body, head)), "allow", repr(self.pr(body, head)))
+        self.assertEqual(self.d(self.pr("line", tail="\n)\"\n")), "allow")
+        self.assertEqual(self.d(self.pr("line", tail="\n)\"\n\n \t\n")), "allow")  # only whitespace may follow the closing )"
+        # was allow: criteria C1 says no pipe, `;`, `&` or extra command after the heredoc, so a trailer now asks (see the trailers test)
+        self.assertEqual(self.d(self.pr("line", tail="\n)\" 2>&1 | tail -1")), "ask")
+
+    def test_heredoc_body_inside_a_substitution_goes_outside_the_sandbox_too(self):
+        for c in [self.pr("line one"), self.pr("line one", "gh pr comment 3 --body")]:
+            with mock.patch.object(guard, "gh_pr_info", return_value=self.HEAD):
+                self.assertEqual(guard.decide({"tool": "bash", "command": c, "cwd": self.repo, "unsandboxed": True}, self.policy)[0], "allow", c)
+
+    def test_the_cut_is_a_single_x_so_the_flags_are_still_judged(self):
+        self.assertEqual(guard.strip_body_substitution(self.pr("line one")), "gh pr create --title t --body x")
+        for tail in ["\n)\"", "\n)\"\n", "\n)\" \t\n\n"]:
+            self.assertEqual(guard.strip_body_substitution(self.pr("line one", tail=tail)).rstrip(), "gh pr create --title t --body x")
+        c = self.pr("line one", tail="\n)\" 2>&1 | tail -1")
+        self.assertEqual(guard.strip_body_substitution(c), c)
+        for c in [self.pr("a", "gh pr create -R evil/x --body"), self.pr("a", "gh pr create --fill --web --body"),
+                  self.pr("a", "GH_REPO=evil/x gh pr create --body"), self.pr("a", "gh pr create -H main --body"), self.pr("a", "gh pr comment 3 -R evil/x --body")]:
+            self.assertEqual(self.d(c), "ask", c)
+
+    def test_heredoc_body_inside_a_substitution_that_asks(self):
+        ok = self.pr("line")
+        self.assertEqual(self.d(ok), "allow")
+        for body in ["has (paren", "has paren)", "$(rm -rf x)", "`rm -rf x`", "$HOME", "it's", 'say "hi"', "back\\slash", "cr\rhere", "tab\x01ctl", "x\x7fy"]:
+            self.assertEqual(self.d(self.pr(body)), "ask", repr(body))
+        for c in [
+                "gh pr create --fill # \"$(cat <<'EOF'\nline\nEOF\n)\"",  # a comment before the substitution
+                "gh pr create --fill $'\\'' \"$(cat <<'EOF'\nline\nEOF\n)\"",  # $'..' makes the quote count lie
+                "gh pr create --fill \" \"$(cat <<'EOF'\nline\nEOF\n)\"",
+                self.pr("line", delim="<<EOF"), self.pr("line", delim='<<"EOF"'), self.pr("line", delim="<<-'EOF'"), self.pr("line", delim="<<\\EOF"),
+                self.pr("line", end="EOFX"), self.pr("line", end=" EOF"), self.pr("line", end="EOF "), self.pr("line", end="eof"),
+                "gh pr create --body \"$(cat <<'EOF'\nline\n)\"",  # no terminator
+                self.pr("line", tail="\n)\" | sh"), self.pr("line", tail="\n)\"; rm -rf x"), self.pr("line", tail="\n)\" && git push origin main"),
+                self.pr("line", tail="\n)\"\ngit push origin main"), self.pr("line", tail="\n )\""), self.pr("line", tail="\n) \""), self.pr("line", tail=")\""),
+                self.pr("line", tail="\n)"), self.pr("line", tail="\n"),
+                "gh pr create --body \"$(cat f <<'EOF'\nline\nEOF\n)\"", "gh pr create --body \"$(cat; rm x <<'EOF'\nline\nEOF\n)\"",
+                "gh pr create --body \"$(cat <<'EOF' | sh\nline\nEOF\n)\"", "gh pr create --body \"$(cat <<'EOF'; rm x\nline\nEOF\n)\"",
+                "gh pr create --body \"$(cat -n <<'EOF'\nline\nEOF\n)\"", "gh pr create --body \"$(sh <<'EOF'\nline\nEOF\n)\"",
+                "gh pr create --body \"$(cat <<'EOF'\nline\nEOF\n)\" --body \"$(cat <<'EOF'\nline\nEOF\n)\"",  # two heredocs
+                "gh pr create --body \"$(cat <<'EOF'\nx\nEOF\ngit push origin main\nEOF\n)\"",  # an early EOF, then a command
+                "gh pr create --body \"$(cat <<'EOF'\nx\nEOF\nrm -rf x\n)\"",
+                "gh pr create --body-file \"$(cat <<'EOF'\nline\nEOF\n)\"", "gh pr create --title \"$(cat <<'EOF'\nline\nEOF\n)\" --body-file $(cat <<'EOF'\nx\nEOF\n)",
+                "x; gh pr create --body \"$(cat <<'EOF'\nline\nEOF\n)\"", "echo hi && " + self.pr("line"), "git commit -m \"$(cat <<'EOF'\nline\nEOF\n)\" && " + self.pr("line"),
+                "gh pr edit 3 --body \"$(cat <<'EOF'\nline\nEOF\n)\"",
+                "gh issue create --body \"$(cat <<'EOF'\nline\nEOF\n)\"", "gh pr review 3 --body \"$(cat <<'EOF'\nline\nEOF\n)\"",
+                "gh pr comment --body \"$(cat <<'EOF'\nline\nEOF\n)\"", "gh pr comment 3 --edit-last --body \"$(cat <<'EOF'\nline\nEOF\n)\""]:
+            self.assertEqual(self.d(c), "ask", repr(c))
+
+    def test_nothing_but_whitespace_may_follow_the_closing_quote(self):
+        # criteria C1: no pipe, `;`, `&` or extra command on the heredoc line or after it
+        for trailer in ["; ls", " && ls", " | cat", " &", " || true", "\nls", " && git push -u origin ai/x", ";ls", " 2>&1", " > f", " # c", "\n# c",
+                        " x", "\n git push -u origin ai/x", "\n\nls"]:
+            c = self.pr("line", tail="\n)\"" + trailer)
+            self.assertEqual(guard.strip_body_substitution(c), c, repr(c))
+            self.assertEqual(self.d(c), "ask", repr(c))
+            with mock.patch.object(guard, "gh_pr_info", return_value=self.HEAD):
+                self.assertEqual(guard.decide({"tool": "bash", "command": c, "cwd": self.repo, "unsandboxed": True}, self.policy)[0], "ask", repr(c))
+
+    def test_a_chained_command_before_the_heredoc_is_not_cut(self):
+        # the body is text only for gh; after `&&`, `;`, `|`, `&`, `||` or a newline another command takes -t / -b / --title / --body and runs it
+        body = "rm -rf ~/projects/x"
+        for link in [" && ", "; ", " | ", " & ", " || ", "\n", ";", "&&"]:
+            for flag in ["-t", "-b", "--title", "--body"]:
+                c = f"gh pr create --fill{link}watch {flag} \"$(cat <<'EOF'\n{body}\nEOF\n)\""
+                self.assertEqual(guard.strip_body_substitution(c), c, repr(c))
+                self.assertEqual(self.d(c), "ask", repr(c))
+                with mock.patch.object(guard, "gh_pr_info", return_value=self.HEAD):
+                    self.assertEqual(guard.decide({"tool": "bash", "command": c, "cwd": self.repo, "unsandboxed": True}, self.policy)[0], "ask", repr(c))
+        for c in ["gh pr create --fill > f --body \"$(cat <<'EOF'\nx\nEOF\n)\"", "gh pr create --fill < f --body \"$(cat <<'EOF'\nx\nEOF\n)\""]:
+            self.assertEqual(guard.strip_body_substitution(c), c, repr(c))
+        # a `;` or `&` inside quotes is text, not a chain
+        c = self.pr("x", "gh pr create --title 'a; b && c | d' --body")
+        self.assertEqual(guard.strip_body_substitution(c), "gh pr create --title 'a; b && c | d' --body x")
+
+    def test_a_merge_with_a_heredoc_body_is_not_let_through(self):
+        with mock.patch.object(guard, "merge_gate", return_value=[]):
+            self.assertNotEqual(self.d("gh pr merge 3 --body \"$(cat <<'EOF'\nline\nEOF\n)\""), "allow")
+
+    def test_a_commit_message_heredoc_is_not_cut(self):
+        # the cut is only for gh pr create|comment: a body holding a command still asks as it does today
+        c = "git commit -m \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\""
+        self.assertEqual(guard.strip_body_substitution(c), c)
+        self.assertEqual(self.d(c), "ask")
+        self.assertEqual(guard.strip_body_substitution("git commit -m \"$(cat <<'EOF'\nline\nEOF\n)\""), "git commit -m \"$(cat <<'EOF'\nline\nEOF\n)\"")
+
+    def test_the_heredoc_body_is_not_cut_when_the_command_is_not_exactly_the_shape(self):
+        for c in ["gh pr create --body \"$(cat <<'EOF'\nline (x)\nEOF\n)\"", "gh pr create --body \"$(cat <<EOF\nline\nEOF\n)\"",
+                  "echo \"$(cat <<'EOF'\nline\nEOF\n)\"", "gh pr create # \"$(cat <<'EOF'\nline\nEOF\n)\""]:
+            self.assertEqual(guard.strip_body_substitution(c), c)
+
+    def test_a_function_definition_in_the_line_asks(self):
+        for c in ["fun\\\nction gh { :; }; gh pr create --fill", "gh\\\n() { :; }; gh pr comment 3 -b x", 'function "gh" { :; }; gh pr create --fill', "g\\h() { :; }; gh pr create --fill", "function $n { :; }; gh pr create --fill",
+                  "gh() { :; }; gh pr create --fill", "${n}() ( :; ); gh pr create --fill", "f() { :; }; gh pr comment 3 -b x",
+                  "function f { :; }; gh pr comment 3 -b x", "'gh'() { :; }; gh pr create --fill"]:
+            self.assertEqual(self.d(c), "ask", c)
+        for c in ["gh pr create --title 'fix (bar) and (baz)' --body 'see (x)'", "gh pr comment 3 --body 'see (bar)'"]:
+            self.assertEqual(self.d(c), "allow", c)  # prose with parentheses: as before
 
     def test_comment_shapes_that_ask(self):
         for c in ["gh pr comment 3 --edit-last", "gh pr comment 3 --delete-last --yes", "gh pr comment 3 -R o/r -b x", "gh pr comment 3 --repo=o/r -b x",
@@ -2255,7 +2385,7 @@ class ReadOnlyEchoAndHeredoc(unittest.TestCase):
                   "echo x | sed -i s/a/b/ core/policy.json", "echo x & cp x core/policy.json", "FOO=1 echo x > core/policy.json"]:
             self.assertEqual(decision(c), "ask", c)
             self.assertFalse(guard.read_only(c, POLICY), c)
-        self.assertFalse(guard.read_only("echo `touch core/policy.json`", POLICY))  # (touch is not a write word of the old check: not changed here)
+        self.assertFalse(guard.read_only("echo `touch core/policy.json`", POLICY))  # a backtick is never a read; touch is also a write word of WRITES
 
     def test_a_quoted_mention_of_a_push_is_not_a_push(self):
         for c in [f'echo "x; {self.PUSH}"', f"echo 'x; {self.PUSH}'", f'echo "done\n{self.PUSH}"', f'echo "a" "b; {self.PUSH}; c"',

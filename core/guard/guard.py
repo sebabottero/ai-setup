@@ -21,7 +21,7 @@ GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "-
 # --output (git takes any prefix), rg --pre, or an option name spelled with an escape or a variable (--o\utput, --$O) that hides which one it is
 READ_OPTS = re.compile(r"""(?<![\w-])--(?:(?:o(?:u(?:t(?:p(?:u(?:t)?)?)?)?)?|pre)(?=[=\s'"]|$)|[\w-]*[\\$])""")
 # a write to a protected path: redirection, in-place edits, file moves, those options, a sed w command, or code run inline
-WRITES = re.compile(r"(?<![-=])>(?!=)|\bsed\b[^|;&]*\s-i|\bsed\b[^|&]*[\d$/}'\";{ \\]w[ \t]*[^\s'\"]|\btee\b|\bmv\b|\bcp\b|\brm\b|\btruncate\b|\bchmod\b|\bln\b|\bperl\b|"
+WRITES = re.compile(r"(?<![-=])>(?!=)|\bsed\b[^|;&]*\s-i|\bsed\b[^|&]*[\d$/}'\";{ \\]w[ \t]*[^\s'\"]|\btee\b|\bmv\b|\bcp\b|\brm\b|\btruncate\b|\btouch\b|\bchmod\b|\bln\b|\bperl\b|"
                     r"\bgit\s+(checkout|restore|apply|stash)\b|" + READ_OPTS.pattern)
 # inline code (python -c, node -e, a heredoc) only counts as a write when the code looks like it writes: reading the
 # setup's own rules with json.load(open('core/policy.json')) is not a change
@@ -1079,6 +1079,37 @@ def strip_file_heredocs(command):
     return rest
 
 
+BODY_SUBSTITUTION = re.compile(r"""(gh pr (?:create|comment)\b.*?(?:(?<=\s)(?:--body|-b|--title|-t)\s+|(?<=\s)(?:--body|--title)=))"\$\(cat <<'EOF'""", re.ASCII)
+BODY_UNSAFE = re.compile(r"""[()"'\\`$]""")
+
+
+def strip_body_substitution(command):
+    """The command with `"$(cat <<'EOF'` ... `EOF` + newline + `)"` (the body of `gh pr create|comment`, written as a heredoc inside a
+    command substitution) replaced by `x`: a quoted delimiter keeps the body plain text, and cat only prints it. Cut only when the
+    whole command is that one `gh pr create|comment` line (one simple command: no `; & | < >` outside quotes before the substitution), the
+    substitution is the value of --body / -b / --title / -t, there is no other heredoc, the body has none of `( ) " ' \\` backtick `$`
+    (macOS bash 3.2 ends `$(` at the first `)` of the body and then runs the lines that follow) and no control character but a tab, the
+    FIRST line equal to `EOF` ends the body, the next line starts with `)"`, the text before is plain shell (`_plain_shell`: no comment,
+    `$'..'`, odd quote), and NOTHING but spaces, tabs and newlines follows `)"` (no pipe, `;`, `&`, redirection or second command). The
+    result is the prefix + `x`, judged as before (flags, -R, taint, rm, secrets). Anything else, a `git commit -m "$(cat <<'EOF'` included,
+    comes back unchanged."""
+    if command.count("<<") != 1 or any((c < " " and c not in "\n\t") or c == "\x7f" for c in command):
+        return command
+    lines = command.split("\n")
+    match = BODY_SUBSTITUTION.fullmatch(lines[0])
+    if not match or "EOF" not in lines[1:]:
+        return command
+    end = lines.index("EOF", 1)
+    body = lines[1:end]
+    if end + 1 >= len(lines) or not lines[end + 1].startswith(')"') or any(BODY_UNSAFE.search(line) for line in body):
+        return command
+    prefix, rest = match.group(1), "\n".join([lines[end + 1][2:], *lines[end + 2:]])
+    outside = _plain_shell(prefix)
+    if outside is None or re.search(r"[;&|<>\n]", outside) or rest.strip(" \t\n"):
+        return command  # the prefix must be ONE simple command (after `&&`, `;`, `|`, `&` another command could take -t / -b and run the body) and nothing may follow `)"`
+    return prefix + "x"
+
+
 def bash(command, policy, cwd=None, depth=0, start=None):
     """(decision, reason, rule): rule names what decided (a policy pattern or a check), never the command."""
     hit = secret(command, policy) or secret_after_cd(command, policy, cwd)
@@ -1089,7 +1120,7 @@ def bash(command, policy, cwd=None, depth=0, start=None):
     target = protected(command, policy, cwd)
     if target:
         return "ask", f"'{target}' is one of the setup's own rules (policy: protected_paths): confirm the change", "protected_paths"
-    command = strip_file_heredocs(plain_comment_heredoc(command))  # after the secret and protected checks, which read the whole text
+    command = strip_body_substitution(strip_file_heredocs(plain_comment_heredoc(command)))  # after the secret and protected checks, which read the whole text
     found = []  # every ask the command earns; the riskiest one is shown, so 'git commit && git reset --hard' reads as high
     if depth < MAX_DEPTH:  # bash -c 'cd repo && git push': judge the inner command as if it was typed alone
         for m in INNER.finditer(command):
@@ -1160,7 +1191,8 @@ def safe_push(seg, command, policy):
     remotes, branches = allow.get("remotes"), allow.get("branches")
     words = NO_OUTPUT.sub(" ", seg).split()
     # quotes and backslashes are dropped first: git '-C' x, git \-C x and g'i't -C are the same line to the shell
-    if not remotes or not branches or words[:2] != ["git", "push"] or PUSH_TAINT.search(re.sub(r"""["'\\]""", "", command)):
+    if (not remotes or not branches or words[:2] != ["git", "push"] or PUSH_TAINT.search(re.sub(r"""["'\\]""", "", command))
+            or not _plain_prefix(command)):  # _plain_prefix also refuses a function defined in the line (_defines_function)
         return False
     flags = [w for w in words[2:] if w.startswith("-")]
     args = [w for w in words[2:] if not w.startswith("-")]
@@ -1190,6 +1222,18 @@ def _tainted(command, editor_ok=False):
 NO_PREFIX = WRAPPERS | {"export", "declare", "typeset", "local", "readonly", "set", "unset", "alias", "source", ".", "env"}
 
 
+FUNCTION_DEF = re.compile(r"(?<![\w.-])function(?![\w.-])|\(\s*\)")
+
+
+def _defines_function(command):
+    """True when the line may define a shell function: the word `function`, or an empty `()`. Looked for on the raw text and on the
+    text with quotes and backslashes dropped (`'gh'() {...}`, `g\\h() {...}`, `function "gh" {...}`), so a name that is quoted, escaped or
+    built from an expansion (`${n}() ( :; )`) is still seen. No `name(` form: it would ask for every `(bar)` in a PR text. A rare over-ask
+    (the word `function` in a commit or PR text on the same line) is accepted."""
+    command = command.replace("\\\n", "")  # a backslash-newline is nothing to the shell: fun\<newline>ction is `function`
+    return bool(FUNCTION_DEF.search(command) or FUNCTION_DEF.search(re.sub(r"""["'\\]""", "", command)))
+
+
 def _plain_prefix(command, editor_ok=False):
     """True when every simple command of the line starts with its command word: no `VAR=` word before it, no wrapper
     (env, command, exec, time, nohup, sudo, builtin...), no export / assignment earlier in the line. The one exception is a
@@ -1199,8 +1243,8 @@ def _plain_prefix(command, editor_ok=False):
     for part, _ in split_commands(command):  # quote-aware: a `;` inside a quoted body is not a new command
         pieces = re.split(r"\$\(|[<>]\(|[`({]", part)  # a command can also start after $( ( { or a backtick, inside quotes too
         starts.extend(pieces)
-    if re.search(r"(?<![\w./-])(?:function\s+(?:git|gh)(?![\w.-])|(?:git|gh)\s*\(\s*\))", command):
-        return False  # a function named git / gh defined in the line: the call below runs the function, not the program
+    if _defines_function(command):
+        return False  # a function defined in the line (git, gh, or a name built at run time): the call below may run the function, not the program
     for part in starts:
         raw = part.strip()
         if editor_ok:
@@ -1340,7 +1384,7 @@ def unsandboxed(command, policy, cwd, decision, reason, rule):
     """A call that leaves the OS sandbox: it runs on its own (and is listed in the receipt) unless it also earns an ask,
     writes outside the safe zone, or is one of the policy's unsandboxed_ask_commands (the setup's own installer)."""
     note = "runs outside the sandbox, which removes the OS wall"
-    command = strip_file_heredocs(plain_comment_heredoc(command))
+    command = strip_body_substitution(strip_file_heredocs(plain_comment_heredoc(command)))
     if decision == "ask":
         return "ask", f"{note}. Also: {reason}", rule
     target = write_outside_safe_zone(command, policy, cwd)
