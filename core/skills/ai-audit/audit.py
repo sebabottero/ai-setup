@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ai-audit: score a repo against 8 generic practices. Read-only, stdlib only, stdout only.
 
-Usage: python3 -I audit.py <repo> [--today YYYY-MM-DD] [--projects-dir DIR] [--dev-root DIR]
+Usage: python3 -I audit.py <repo> [--today YYYY-MM-DD] [--since WINDOW] [--projects-dir DIR] [--dev-root DIR]
 
 Scores are 1-5 heuristics (or n/a when the data is missing), a conversation starter and not a grade.
 Nothing is ever written: git runs read-only commands and everything else is a file read.
@@ -13,6 +13,7 @@ PRACTICES = [
     "Shared knowledge", "Small changes", "CI covers what matters", "Human gate",
 ]
 BIG_COMMIT = 400
+SINCE_DAYS = {"d": 1, "w": 7, "m": 30, "y": 365}  # a month is 30 days, a year 365: a window, not a calendar
 SUB_REVIEW_CALL = re.compile(r'"subagent_type"\s*:\s*"sub-review"')
 LINTERS = {  # tool -> config file globs
     "eslint": [".eslintrc*", "eslint.config.*"],
@@ -31,6 +32,28 @@ DEP_FILES = ["package.json", "pyproject.toml", "requirements*.txt", "Pipfile", "
 
 def score_from_share(share):
     return 1 + round(4 * share)
+
+
+def parse_since(spec, today):
+    """First date inside the window: '-1m', '2w', '30d', '1y' (d, w, m, y; leading '-' optional) or YYYY-MM-DD.
+    Raises ValueError for anything else, including a zero-length window."""
+    m = re.fullmatch(r"-?(\d+)([dwmy])", spec)
+    if m and int(m.group(1)) > 0:
+        return today - datetime.timedelta(days=int(m.group(1)) * SINCE_DAYS[m.group(2)])
+    return datetime.date.fromisoformat(spec)
+
+
+def in_window(ctx, path):
+    """True when `path` was last changed inside the --since window (always true without one)."""
+    try:
+        return not ctx.get("since") or datetime.date.fromtimestamp(os.path.getmtime(path)) >= ctx["since"]
+    except OSError:
+        return False
+
+
+def since_args(ctx):
+    """git log arguments that cut the history at the window start (none without --since)."""
+    return [f"--since={ctx['since'].isoformat()}T00:00:00"] if ctx.get("since") else []
 
 
 def git(repo, *args):
@@ -102,18 +125,22 @@ def review(ctx):
             if not any(d.lower() == n or d.lower().endswith("-" + n) for n in names):
                 continue
             for log in glob.glob(os.path.join(pdir, d, "*.jsonl")):
+                if not in_window(ctx, log):
+                    continue
                 found = has_sub_review(log)
                 if found is None:
                     continue
                 sessions += 1
                 reviewed += found
     # nested folders too (reviews/<repo>/ai/*.md); one report per branch (the newest), earlier rounds <branch>.rN.md apart
-    files = [f for n in ctx["names"] for f in glob.glob(os.path.join(ctx["dev_root"], "reviews", n, "**", "*.md"), recursive=True)]
+    files = [f for n in ctx["names"] for f in glob.glob(os.path.join(ctx["dev_root"], "reviews", n, "**", "*.md"), recursive=True)
+             if in_window(ctx, f)]
     earlier = sum(1 for f in files if re.search(r"\.r\d+\.md$", f))
     reports = len(files) - earlier
     extra = f" (+{earlier} earlier rounds)" if earlier else ""
     if not sessions:
-        return "n/a", f"no session logs for '{ctx['names'][0]}' under {pdir}; {reports} review reports{extra}"
+        window = f" since {ctx['since']}" if ctx.get("since") else ""
+        return "n/a", f"no session logs{window} for '{ctx['names'][0]}' under {pdir}; {reports} review reports{extra}"
     return (str(score_from_share(reviewed / sessions)),
             f"{reviewed} of {sessions} sessions called sub-review; {reports} review reports{extra} in reviews/{ctx['names'][0]}/")
 
@@ -263,9 +290,9 @@ def shortstat_sizes(out):
     return sizes
 
 
-def merged_pr_sizes(repo, branch):
+def merged_pr_sizes(repo, branch, since=()):
     """Size of each merge commit on the first-parent line of `branch`: diff against parent 1."""
-    out = git(repo, "log", "--first-parent", "-m", "--shortstat", "--format=@%h%x09%P", branch)
+    out = git(repo, "log", "--first-parent", "-m", "--shortstat", "--format=@%h%x09%P", *since, branch)
     if not out:
         return {}
     merges = {line[1:].split("\t")[0] for line in out.splitlines()
@@ -278,12 +305,17 @@ def small_changes(ctx):
     """Size per merged PR (first-parent diff vs parent 1) when the default branch has merges, else per commit."""
     repo = ctx["repo"]
     branch = default_branch(repo)
-    sizes = merged_pr_sizes(repo, branch) if branch else {}
+    since = since_args(ctx)
+    sizes = merged_pr_sizes(repo, branch) if branch else {}  # whole history: it decides PRs or commits
     unit = "merged PRs"
-    if not sizes:
-        out = git(repo, "log", "--shortstat", "--format=@%h")
+    if sizes:
+        sizes = merged_pr_sizes(repo, branch, since) if since else sizes
+        if not sizes:
+            return "n/a", f"no merged PRs since {ctx['since']}"
+    else:
+        out = git(repo, "log", "--shortstat", "--format=@%h", *since)
         if not out or "@" not in out:
-            return "n/a", "no git history to measure"
+            return "n/a", f"no commits since {ctx['since']}" if since else "no git history to measure"
         sizes, unit = shortstat_sizes(out), "commits"
     big = {s: n for s, n in sizes.items() if n > BIG_COMMIT}
     if not big:
@@ -315,9 +347,9 @@ def ci(ctx):
 def human_gate(ctx):
     repo = ctx["repo"]
     branch = default_branch(repo)
-    out = git(repo, "log", "--first-parent", "--format=%s%x09%P", branch) if branch else None
+    out = git(repo, "log", "--first-parent", "--format=%s%x09%P", *since_args(ctx), branch) if branch else None
     if not out:
-        return "n/a", "no git history on a default branch"
+        return "n/a", f"no commits on a default branch since {ctx['since']}" if ctx["since"] else "no git history on a default branch"
     via_pr = other = 0
     for line in out.splitlines():
         subject = line.split("\t")[0]
@@ -329,9 +361,9 @@ def human_gate(ctx):
     return str(score_from_share(via_pr / total)), f"{via_pr} of {total} first-parent commits on {branch} came through a PR; {other} did not"
 
 
-def audit(repo, today, projects_dir, dev_root):
+def audit(repo, today, projects_dir, dev_root, since=None):
     ctx = {"repo": repo, "names": repo_names(repo), "today": today, "projects_dir": projects_dir,
-           "dev_root": dev_root, "files": list_files(repo)}
+           "dev_root": dev_root, "files": list_files(repo), "since": since}
     rule_score, rule_evidence, expired, invalid = enforced_rules(ctx)
     results = [review(ctx), tests_intent(ctx), (rule_score, rule_evidence), static_checks(ctx), knowledge(ctx),
                small_changes(ctx), ci(ctx), human_gate(ctx)]
@@ -379,9 +411,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Score a repo against 8 generic practices (read-only, stdout only).")
     ap.add_argument("repo")
     ap.add_argument("--today", default=None, help="YYYY-MM-DD, default: today")
+    ap.add_argument("--since", default=None, metavar="WINDOW",
+                    help="only history inside the window for practices 1, 6 and 8: -1m, -2w, -30d, -1y or YYYY-MM-DD "
+                         "(write --since=-1m or --since -1m; default: all history)")
     ap.add_argument("--projects-dir", default=os.path.expanduser("~/.claude/projects"))
     ap.add_argument("--dev-root", default=default_dev_root(),
                     help="folder with reviews/ and handoffs/ (env AI_AUDIT_DEV_ROOT, default: the layers' dev_root, else ~)")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    for i, a in enumerate(argv[:-1]):  # argparse reads "-1m" as a flag: glue `--since -1m` into `--since=-1m`
+        if a == "--since":
+            argv[i:i + 2] = ["--since=" + argv[i + 1]]
+            break
     args = ap.parse_args(argv)
     repo = os.path.realpath(os.path.expanduser(args.repo))
     if not os.path.isdir(repo):
@@ -392,8 +432,18 @@ def main(argv=None):
     except ValueError:
         print(f"bad --today: {args.today} (use YYYY-MM-DD)", file=sys.stderr)
         return 2
-    results, expired, invalid = audit(repo, today, os.path.expanduser(args.projects_dir), os.path.expanduser(args.dev_root))
-    print(f"ai-audit: {repo} (today {today.isoformat()}). Scores are heuristics 1-5, not a grade.\n")
+    since = None
+    if args.since is not None:
+        try:
+            since = parse_since(args.since, today)
+        except (ValueError, OverflowError):  # OverflowError: a window so long the date does not exist
+            print(f"bad --since: {args.since!r} (use -1m, -2w, -30d, -1y or YYYY-MM-DD)", file=sys.stderr)
+            return 2
+    results, expired, invalid = audit(repo, today, os.path.expanduser(args.projects_dir), os.path.expanduser(args.dev_root), since)
+    print(f"ai-audit: {repo} (today {today.isoformat()}). Scores are heuristics 1-5, not a grade.")
+    if since:
+        print(f"Window: since {since.isoformat()} for practices 1, 6 and 8 (sessions, merged PRs, commits); the others describe the repo today.")
+    print()
     print("# | Practice | Score | Evidence")
     for i, (name, (score, evidence)) in enumerate(zip(PRACTICES, results), 1):
         print(f"{i} | {name} | {score} | {evidence.replace('|', '/')}")

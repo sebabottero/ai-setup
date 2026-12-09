@@ -13,9 +13,11 @@ PRACTICES = [
 ]
 
 
-def git(repo, *args):
+def git(repo, *args, date=None):
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+    if date:
+        env.update(GIT_AUTHOR_DATE=date + "T12:00:00", GIT_COMMITTER_DATE=date + "T12:00:00")
     subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, env=env)
 
 
@@ -49,14 +51,14 @@ class Audit(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
 
-    def commit(self, msg="work"):
+    def commit(self, msg="work", date=None):
         git(self.repo, "add", "-A")
-        git(self.repo, "commit", "-q", "-m", msg)
+        git(self.repo, "commit", "-q", "-m", msg, date=date)
 
-    def run_audit(self, today="2026-11-10", projects=None, repo=None):
+    def run_audit(self, today="2026-11-10", projects=None, repo=None, extra=()):
         proc = subprocess.run(
             [sys.executable, "-I", AUDIT, repo or self.repo, "--today", today,
-             "--projects-dir", projects or self.projects, "--dev-root", self.dev],
+             "--projects-dir", projects or self.projects, "--dev-root", self.dev, *extra],
             capture_output=True, text=True,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -349,6 +351,81 @@ class Audit(unittest.TestCase):
         self.assertIn("invalid date: AGENTS.md:3:", out)
         self.assertEqual(out.count("expired: test it or delete it"), 1)
         self.assertIn("2 invalid dates", self.rows(out)[2][3])
+
+    # --since: a relative window (or a date) for the practices that read history (1, 6, 8)
+    def old_and_recent_commits(self):
+        self.write("old.txt", "line\n" * 500)
+        self.commit("old direct push", date="2026-06-01")
+        self.write("new.txt", "line\n" * 5)
+        self.commit("recent change (#7)", date="2026-11-05")
+
+    def test_since_given_a_one_month_window_then_small_changes_and_human_gate_ignore_older_commits(self):
+        self.old_and_recent_commits()
+        whole = self.rows(self.run_audit())
+        self.assertIn("1 of 2 commits above 400", whole[5][3])
+        self.assertIn("1 of 2 first-parent commits", whole[7][3])
+        month = self.rows(self.run_audit(extra=["--since=-1m"]))
+        self.assertIn("0 of 1 commits above 400", month[5][3])
+        self.assertIn("1 of 1 first-parent commits", month[7][3])
+
+    def test_since_accepts_minus_or_plain_and_units_d_w_m_y_and_a_date(self):
+        self.old_and_recent_commits()
+        for spec in ["-1m", "1m", "-30d", "-4w", "-2w", "2026-11-01"]:
+            row = self.rows(self.run_audit(extra=["--since=" + spec]))[5]
+            self.assertIn("of 1 commits", row[3], spec)  # only the recent commit is inside the window
+        wide = self.rows(self.run_audit(extra=["--since=-1y"]))[5]
+        self.assertIn("of 2 commits", wide[3])
+
+    def test_since_works_with_a_space_before_the_negative_value(self):
+        self.old_and_recent_commits()
+        self.assertIn("of 1 commits", self.rows(self.run_audit(extra=["--since", "-1m"]))[5][3])
+
+    def test_since_filters_sessions_by_the_log_date(self):
+        self.write("README.md", "x\n")
+        self.commit(date="2026-11-05")
+        self.session("sample-repo/old", '{"input":{"subagent_type":"sub-review"}}')
+        self.session("sample-repo/new", '{"text":"no review here"}')
+        old = os.path.join(self.projects, "-tmp-sample-repo", "old.jsonl")
+        os.utime(old, (1780000000, 1780000000))  # 2026-05-28
+        recent = os.path.join(self.projects, "-tmp-sample-repo", "new.jsonl")
+        os.utime(recent, (1793000000, 1793000000))  # 2026-10-26
+        self.assertIn("1 of 2 sessions", self.rows(self.run_audit())[0][3])
+        self.assertIn("0 of 1 sessions", self.rows(self.run_audit(extra=["--since=-1m"]))[0][3])
+
+    def test_since_with_nothing_inside_the_window_is_na_not_a_crash(self):
+        self.old_and_recent_commits()
+        rows = self.rows(self.run_audit(extra=["--since=-1d"]))
+        self.assertEqual(rows[5][2], "n/a")
+        self.assertEqual(rows[7][2], "n/a")
+        self.assertIn("since", rows[5][3])
+
+    def test_since_keeps_pr_mode_when_the_window_has_no_merges(self):
+        self.merge_pr("big-pr", [("a.txt", 250), ("b.txt", 250)])
+        row = self.rows(self.run_audit(today="2030-01-01", extra=["--since=-1d"]))[5]
+        self.assertEqual(row[2], "n/a")
+        self.assertIn("merged PRs", row[3])
+
+    def test_since_header_names_the_window_and_says_which_practices_it_covers(self):
+        self.old_and_recent_commits()
+        out = self.run_audit(extra=["--since=-1m"])
+        self.assertIn("since 2026-10-11", out)  # 2026-11-10 minus 30 days
+        self.assertIn("practices 1, 6 and 8", out)
+        self.assertNotIn("since", self.run_audit().split("\n")[0])
+
+    def test_since_rejects_a_bad_value_with_exit_2(self):
+        self.write("README.md", "x\n")
+        self.commit()
+        for bad in ["abc", "-1x", "0d", "2026-13-45", "", "9999y", "99999999y"]:
+            proc = subprocess.run([sys.executable, "-I", AUDIT, self.repo, "--since=" + bad, "--projects-dir", self.projects,
+                                   "--dev-root", self.dev], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 2, bad)
+            self.assertIn("bad --since", proc.stderr)
+
+    def test_since_changes_nothing_in_the_repo(self):
+        self.old_and_recent_commits()
+        before = tree_hash(self.repo)
+        self.run_audit(extra=["--since=-1m"])
+        self.assertEqual(tree_hash(self.repo), before)
 
 
 class CheatsheetCycle(unittest.TestCase):
