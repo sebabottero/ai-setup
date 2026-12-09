@@ -27,8 +27,8 @@ class CriteriaFirst(unittest.TestCase):
             self.assertIn(needle.lower(), text, f"{os.path.basename(os.path.dirname(path))}/{os.path.basename(path)} lacks: {needle}")
 
     def test_1_no_criteria_file_ticket_flow_stops_at_gate_1_and_offers_grillme(self):
-        self.assert_all(TICKET_FLOW, "handoffs/<ticket>/criteria.md", "no criteria.md", "stop", "offer", "`grillme`")
-        gate = flat(TICKET_FLOW).split("gate 1: plan approval")[1].split("## 2 · build")[0]
+        self.assert_all(TICKET_FLOW, "handoffs/<ticket>/criteria.md", "no `criteria.md`", "stop", "offer", "`grillme`")
+        gate = flat(TICKET_FLOW).split("gate 1: contract and plan approval")[1].split("## 2 · build")[0]
         self.assertIn("criteria.md", gate, "Gate 1 must require criteria.md")
 
     def test_2_criteria_file_with_4_items_sub_tester_writes_4_tests_quoting_each_and_maps_item_to_test(self):
@@ -37,10 +37,10 @@ class CriteriaFirst(unittest.TestCase):
     def test_3_criterion_without_a_test_sub_review_lists_it_as_not_covered(self):
         self.assert_all(SUB_REVIEW, "criteria.md", "without a test", '"not covered"')
 
-    def test_4_low_risk_change_ticket_flow_uses_short_route_and_still_writes_review_report(self):
+    def test_4_low_risk_change_ticket_flow_proposes_lite_and_still_writes_review_report(self):
         self.assert_all(
-            TICKET_FLOW, "short route", "risk tiers", "tier low", "one line",
-            "skip exploration and planning", "sub-review", "review_report.py",
+            TICKET_FLOW, "lite", "risk tiers", "low tier", "one-line ok",
+            "lite skips:", "one independent review", "sub-review", "review_report.py",
             "<dev root>/reviews/<repo>/<branch>.md",
         )
 
@@ -50,10 +50,10 @@ class CriteriaFirst(unittest.TestCase):
             "## criteria", "given/when/then", "3-7", "## done",
         )
 
-    def test_6_short_route_keeps_scope_contract_and_criteria_md_wins_over_plan(self):
+    def test_6_lite_keeps_scope_contract_and_criteria_md_wins_over_plan(self):
         self.assert_all(
-            TICKET_FLOW, "0a scope contract still applies in short form", "`criteria.md` wins",
-            "no \"risk tiers\" section", "short form: goal + 1-3 criteria",
+            TICKET_FLOW, "allowlist and out of scope in one line", "`criteria.md` wins",
+            "anything else is full", "short form, goal + 1-3 criteria",
         )
 
     def test_7_grillme_has_short_form_with_allowlist_and_scope_contract_stops_without_criteria(self):

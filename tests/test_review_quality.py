@@ -36,7 +36,7 @@ class ReviewQuality(unittest.TestCase):
 
     def test_8_two_rounds_with_blocking_or_major_stop_at_the_next_gate(self):
         self.assert_in(
-            TICKET_FLOW, "blocking or major: stop and show it", "stages 3 and 4",
+            TICKET_FLOW, "blocking or major: stop and show it", "at most 2 rounds per stage, counted separately",
             "still has `blocking` or `major` findings after 2 review rounds", "do not start round 3",
             "ask me at the next gate", "review_report.py rounds --dir <worktree> --stage <3|4>", "stop=yes",
         )

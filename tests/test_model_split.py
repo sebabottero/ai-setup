@@ -48,45 +48,36 @@ class ModelSplit(unittest.TestCase):
 
     def test_1_given_the_ticket_flow_skill_before_gate_1_runs_on_the_strong_model_and_from_stage_2_on_the_balanced_model(self):
         models = flat(section(self.text, "## Models"))
-        self.assert_all(models, "section Models",
-                        "before gate 1 (0a, 0b, plan, plan critic) the orchestrator runs on the strong model",
-                        "from stage 2 on it runs on the balanced model")
-        build = flat(section(self.text, "## 2 · Build"))
-        self.assert_all(build, "section 2 · Build",
-                        "the planning decisions were made before gate 1",
-                        "after a switch the orchestrator is on the balanced model too",
-                        'with "keep" it stays where it is')
+        self.assert_all(models, "section Models", "stages 0-1 run on the strong model",
+                        "after my ok at gate 1, offer a switch to the balanced model")
 
     def test_2_given_the_ok_at_gate_1_the_switch_offer_goes_handoff_clear_model_prompt_and_keep_goes_straight_to_stage_2(self):
-        gate = section(self.text, "## ⛔ GATE 1")
-        para = paragraph(gate, "Model switch")
-        self.assert_all(para, "Gate 1 Model switch paragraph", "model picker",
-                        'if i say "keep", go straight to stage 2 as today.')
-        gate_flat = flat(gate)
-        scope_add = gate_flat.find("scope.py add")
-        self.assertGreaterEqual(scope_add, 0, "Gate 1 lacks: scope.py add")
-        self.assertLess(scope_add, gate_flat.index("model switch"),
-                        "Gate 1: `scope.py add` must come before the Model switch paragraph")
-        order = [(n, para.find(n)) for n in ("scoped approvals", "run_json", "handoff.md", "/clear", "/model", "copy-paste")]
+        models = flat(section(self.text, "## Models"))
+        self.assert_all(models, "section Models", "model picker", '"keep" goes straight to stage 2')
+        order = [(n, models.find(n)) for n in ("handoff.md", "/clear", "/model", "copy-paste")]
         for name, idx in order:
-            self.assertGreaterEqual(idx, 0, f"Model switch paragraph lacks: {name}")
+            self.assertGreaterEqual(idx, 0, f"section Models lacks: {name}")
         for (a, ia), (b, ib) in zip(order, order[1:]):
-            self.assertLess(ia, ib, f"Model switch paragraph: {a} must come before {b}")
+            self.assertLess(ia, ib, f"section Models: {a} must come before {b}")
+        gate = flat(section(self.text, "## ⛔ GATE 1"))
+        scope_add = gate.find("scope.py add")
+        self.assertGreaterEqual(scope_add, 0, "Gate 1 lacks: scope.py add")
+        self.assertLess(scope_add, gate.index("model switch offer"),
+                        "Gate 1: `scope.py add` must come before the model switch offer")
 
     def test_3_given_the_handoff_md_it_names_every_field_stage_2_needs(self):
-        para = paragraph(section(self.text, "## ⛔ GATE 1"), "Model switch")
-        self.assert_all(para, "Gate 1 handoff.md paragraph", "ticket", "worktree", "branch", "base", "allowlist",
-                        "out of scope", "criteria.md", "plan.md", "plan-critic.md", "run.json", "slice", "`none`",
-                        "cross-review", "`off`", "gate_view", "next stage")
+        models = flat(section(self.text, "## Models"))
+        self.assert_all(models, "section Models", "session-handoff", "ticket", "worktree", "branch", "base", "allowlist",
+                        "out of scope", "criteria.md", "plan.md", "plan-critic.md", "slice", "next stage = 2 · build")
 
-    def test_4_given_the_short_route_there_is_no_switch_offer_and_the_run_stays_on_the_sessions_model(self):
-        short = flat(section(self.text, "## Short route"))
-        self.assert_all(short, "section Short route", "no switch offer", "session's model")
+    def test_4_given_lite_there_is_no_switch_offer(self):
+        self.assertIn("models: strong to plan, balanced to execute (full only)", flat(self.text))
+        self.assert_all(flat(section(self.text, "## Modes")), "section Modes", "lite skips:", "the model switch")
 
-    def test_5_given_already_balanced_or_no_model_switch_gate_1_makes_no_offer_and_stage_2_starts_as_today(self):
-        para = paragraph(section(self.text, "## ⛔ GATE 1"), "Model switch")
-        self.assert_all(para, "Gate 1 Model switch paragraph", "already on the balanced model", "unsure",
-                        "no model switch", "no offer", "stage 2 starts as today", "own model name")
+    def test_5_given_already_balanced_or_no_model_switch_gate_1_makes_no_offer(self):
+        models = flat(section(self.text, "## Models"))
+        self.assert_all(models, "section Models", "no offer when you are already on the balanced model", "unsure",
+                        "no model switch", "own model name", "never guess it")
 
     def test_6_given_the_run_journal_session_auto_in_the_new_session_adds_its_id_so_run_json_lists_both(self):
         with tempfile.TemporaryDirectory() as tmp:
