@@ -23,6 +23,12 @@
 - New feature → sketch the design before any code. Changing an existing one → trace how it works today, extend that
   path instead of adding a second one, and delete what ends up unused. Rewrite → pin down the behavior and invariants
   first, with tests that guard them. Bug → reproduce it with a test that fails for the right reason, then fix.
+- **Smallest complete change (the ladder).** Before writing code, stop at the first rung that works: needed at all? > already in
+  the codebase? > standard library or platform? > an installed dependency (never add one for a few lines)? > one readable line?
+  > the minimum code. A known shortcut gets a comment `shortcut: <limit>, <when to upgrade>`. It does not apply to rewrites or
+  to the design of a new feature (design first), and it never overrides criteria, the allowlist or any rule in this file.
+  It never reduces tests. Never cut: validation at trust boundaries, error handling that prevents data loss, security,
+  accessibility, anything asked. New non-trivial logic (a branch, a loop, a parser, money, security) leaves at least one test.
 - **Only one session or agent writes** in each worktree. Only what reads runs in parallel: searches, reviews, checks.
 - Without `ticket-flow`: if the change would not fit in one easy-to-review PR, propose the split before writing (until 2027-01-31).
   "Would not fit" = one strong signal (mixed topics such as refactor + behaviour change, or >400 lines estimated) or two weak ones
