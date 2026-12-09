@@ -357,6 +357,27 @@ def default_dev_root():
         return "~"
 
 
+def stale_notes(dev_root, today):
+    """ai-notes lines dated over 90 days ago, and files over their cap (knowledge.md 50 lines, `## Decisions` 30)."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(dev_root, "ai-notes", "*.md"))):
+        name, lines = os.path.basename(path), read_text(path).splitlines()
+        decisions = lines[next((i + 1 for i, l in enumerate(lines) if l.strip() == "## Decisions"), len(lines)):]
+        decisions = decisions[:next((i for i, l in enumerate(decisions) if l.startswith("#")), len(decisions))]
+        size, cap = (len(lines), 50) if name == "knowledge.md" else (len(decisions), 30)
+        if size > cap:
+            out.append(f"over cap: ai-notes/{name}: {size} lines (max {cap})")
+        for n, l in enumerate(lines, 1):
+            m = re.match(r"(\d{4}-\d{2}-\d{2}) · ", l)
+            try:
+                old = bool(m) and (today - datetime.date.fromisoformat(m.group(1))).days > 90
+            except ValueError:
+                old = False
+            if old:
+                out.append(f"older than 90 days: ai-notes/{name}:{n}: {l[:80]}")
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Score a repo against 8 generic practices (read-only, stdout only).")
     ap.add_argument("repo")
@@ -385,6 +406,8 @@ def main(argv=None):
             print(f"expired: test it or delete it - AGENTS.md:{n}: {text}")
         for n, text in invalid:
             print(f"invalid date: AGENTS.md:{n}: {text}")
+    for line in stale_notes(os.path.expanduser(args.dev_root), today):
+        print(line)
     return 0
 
 
