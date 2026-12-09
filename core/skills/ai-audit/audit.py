@@ -436,7 +436,7 @@ def main(argv=None):
     if args.since is not None:
         try:
             since = parse_since(args.since, today)
-        except ValueError:
+        except (ValueError, OverflowError):  # OverflowError: a window so long the date does not exist
             print(f"bad --since: {args.since!r} (use -1m, -2w, -30d, -1y or YYYY-MM-DD)", file=sys.stderr)
             return 2
     results, expired, invalid = audit(repo, today, os.path.expanduser(args.projects_dir), os.path.expanduser(args.dev_root), since)

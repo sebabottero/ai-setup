@@ -415,7 +415,7 @@ class Audit(unittest.TestCase):
     def test_since_rejects_a_bad_value_with_exit_2(self):
         self.write("README.md", "x\n")
         self.commit()
-        for bad in ["abc", "-1x", "0d", "2026-13-45", ""]:
+        for bad in ["abc", "-1x", "0d", "2026-13-45", "", "9999y", "99999999y"]:
             proc = subprocess.run([sys.executable, "-I", AUDIT, self.repo, "--since=" + bad, "--projects-dir", self.projects,
                                    "--dev-root", self.dev], capture_output=True, text=True)
             self.assertEqual(proc.returncode, 2, bad)
