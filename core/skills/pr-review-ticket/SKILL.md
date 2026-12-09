@@ -16,6 +16,7 @@ description: Skeptical review of a pull request (or branch) against the ticket i
 - Get the branch and the base: `git fetch origin <branch>`, then `git diff --stat origin/<base>...origin/<branch>`.
 - If the tool has subagents, delegate reading the diff to the read-only `sub-review` agent with the requirements list.
 - For generic code bugs (not tied to the ticket), use the review the tool already ships (Claude Code: `/code-review`) instead of hunting by hand. This skill focuses on requirements, scope and risks.
+- Ask: was there a smaller version that still meets every criterion?
 - Consider only the author's commits if the user asks (`git log --author`).
 
 ## 3. Cross-check
