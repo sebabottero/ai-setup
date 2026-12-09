@@ -10,12 +10,13 @@ Read-only scorecard for one repo. It prints to stdout and writes nothing in the 
 ## Run
 
 ```
-python3 -I {{AI_SETUP}}/core/skills/ai-audit/audit.py <repo> [--today YYYY-MM-DD] [--projects-dir DIR] [--dev-root DIR]
+python3 -I {{AI_SETUP}}/core/skills/ai-audit/audit.py <repo> [--today YYYY-MM-DD] [--since WINDOW] [--projects-dir DIR] [--dev-root DIR]
 ```
 
 | Option | Default | Use |
 |---|---|---|
 | `--today` | the current date | Date to compare `until` dates with |
+| `--since` | all history | Only count the last `-1m`, `-2w`, `-30d`, `-1y` (units d, w, m = 30 days, y = 365; the `-` is optional) or since a `YYYY-MM-DD`. Write `--since=-1m` (or `--since -1m`). It cuts practices 1 (session logs and review reports by file date), 6 and 8 (commits and PRs by commit date); the rest describe the repo today. An empty window gives `n/a` |
 | `--projects-dir` | `~/.claude/projects` | Where the session logs live (practice 1) |
 | `--dev-root` | env `AI_AUDIT_DEV_ROOT`, else the layers' `dev_root` (`~` if none) | Folder with `reviews/<repo>/` and `handoffs/*/criteria.md` |
 
