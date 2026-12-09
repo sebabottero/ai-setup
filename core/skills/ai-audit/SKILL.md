@@ -64,6 +64,10 @@ Age means the newest file inside, not the folder's own mtime: if the second comm
   ```
 - No stale folders: one line, `Old scratch: none`.
 
+## Stale notes check (read-only)
+
+The script also prints `older than 90 days: ai-notes/<file>:<line>` for dated lines (`YYYY-MM-DD · ...`) in `{{DEV}}/ai-notes/*.md`, and `over cap: ai-notes/<file>` for `knowledge.md` over 50 lines or a `## Decisions` section over 30. Promote or delete those lines by hand.
+
 ## After the audit
 
 Pick the one or two lowest scores with real evidence and propose a fix as a separate change. A repeated mistake becomes an `E:` rule with a test, or a template change in `core/skills/repo-guardrails/templates/` (see `meta-setup`).

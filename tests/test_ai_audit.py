@@ -143,6 +143,26 @@ class Audit(unittest.TestCase):
         self.assertIn("Old rule without a test", expired[0])
         self.assertNotIn("Future rule", out.split("expired: test it or delete it")[1])
 
+    def test_stale_ai_notes_and_files_over_cap_are_listed(self):
+        notes = os.path.join(self.dev, "ai-notes")
+        os.makedirs(notes)
+        with open(os.path.join(notes, "sample-repo.md"), "w") as f:
+            f.write("## Decisions\n2026-08-01 · old · why\n2026-12-01 · new · why\n")
+        with open(os.path.join(notes, "knowledge.md"), "w") as f:
+            f.write("\n".join(f"line {i}" for i in range(51)) + "\n")
+        out = self.run_audit(today="2026-12-09")
+        self.assertIn("older than 90 days: ai-notes/sample-repo.md:2", out)
+        self.assertNotIn("sample-repo.md:3", out)
+        self.assertIn("over cap: ai-notes/knowledge.md: 51 lines (max 50)", out)
+
+    def test_decisions_cap_and_bad_dates(self):
+        os.makedirs(os.path.join(self.dev, "ai-notes"))
+        with open(os.path.join(self.dev, "ai-notes", "sample-repo.md"), "w") as f:
+            f.write("## Decisions\n2026-13-45 · bad date · x\n" + "x\n" * 30 + "## Other\n")
+        out = self.run_audit(today="2026-12-09")
+        self.assertIn("over cap: ai-notes/sample-repo.md: 31 lines (max 30)", out)
+        self.assertNotIn("older than 90 days", out)
+
     def test_2b_same_rule_before_its_date_is_not_expired(self):
         self.write("AGENTS.md", "## Rules\n- Old rule. (until 2026-10-01)\n")
         self.commit()
