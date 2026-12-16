@@ -7,11 +7,8 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
 
 ## Map
 ```
-0 Understand ‖ Explore x N ──► 1 Plan ──► ⛔ GATE 1 ──► 2 Build (one writer, one worktree) ──► 3 Verify ‖ Review ──► 3b Commit (lite: + push + CI) ──► ⛔ GATE 2 ──► PR
-                               + critic (high tier)      bug: failing test first               leaf-verify ‖ sub-review   (4 re-review if changed)
-|<------- strong model ------->|  switch offer |<-------------------- balanced model -------------------->|
+0 Understand ‖ Explore ──► 1 Plan ──► ⛔ GATE 1 ──► 2 Build ──► 3 Verify ‖ Review ──► 3b Commit ──► ⛔ GATE 2 ──► PR
 ```
-`‖` = in parallel, in the same turn.
 
 ## Checklist (both modes)
 1. `<dev root>/handoffs/<ticket>/criteria.md` exists. If not, stop and offer `grillme`, which writes it there (lite: ask it for the short form, Goal + 1-3 criteria); then start again at step 1.
@@ -36,13 +33,13 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
 | Stage 3b | commit + push `ai/<ticket>` + CI | local commit |
 | Close | push if 3b did not, PR; stage 4 if the tree changed | push, PR + stage 4 PR comment |
 
-Lite skips: the tracker, the plan critic, `plan.md`, `run.json`, the model switch and the PR comment. A lite ticket whose allowlist touches `protected_paths` switches to full.
+Lite skips: the tracker, the plan critic, `plan.md`, `run.json`, the model switch and the PR comment. A lite ticket whose allowlist touches `protected_paths` switches to full; so does one whose diff or allowlist touches a sensitive path (stage 3).
 Never skipped in either mode: written criteria before code, the allowlist, one writer, test first, real checks, one independent review, the 2-round cap, my OK before anything external (except lite's stage 3b push, where `push_allow` allows it).
 
 ## Rules
-- **Only what reads runs in parallel**: exploration, reading the ticket, reviews and checks. Launch them in a single message.
+- **Only what reads runs in parallel** (exploration, the ticket, reviews, checks), launched in a single message.
 - **One writer** per ticket, in one worktree. If the ticket needs several writers, split it into tickets and tell me at Gate 1.
-- Worktree: if you are already in one (a workspace is already a worktree: `git rev-parse --git-dir` ≠ `--git-common-dir`), that is
+- Worktree: if you are already in one (`git rev-parse --git-dir` ≠ `--git-common-dir`), that is
   the ticket's; do not create another. If not: `git worktree add <dev root>/worktrees/<repo>/<ticket> -b ai/<ticket> <base>` and pass
   that path as the only working directory.
 - No intermediate commits: nothing is committed before stage 3b; after it, only fix commits (red CI, a lite Gate 2 change, stage 4).
@@ -54,22 +51,22 @@ No offer when you are already on the balanced model, unsure which model you are 
 
 ## Run record (full only)
 `<dev root>/handoffs/<ticket>/run.json` is the journal of the run, for reading afterwards: nothing resumes from it. Write it only with
-`python3 -I {{AI_SETUP}}/core/guard/run_json.py update <ticket> [--session auto] [--branch B] [--pr N] [--report PATH] [--end]` (every call adds, never rewrites):
+`python3 -I {{AI_SETUP}}/core/guard/run_json.py update <ticket> [--session auto] [--branch B] [--pr N] [--report PATH] [--end]`:
 at Gate 1 after my OK (`--session auto --branch`), first thing after a model switch, before any stage 2 work (`--session auto`, so it lists both sessions), at the PR (`--pr N`) and at the end (`--end`). Review rounds live in `reviews.log`, not here. A failed call never stops the ticket: say so in the receipt.
 
 ## 0 · Understand (parallel)
 In the same turn:
-- the whole ticket, with comments (through the tracker connector) and the latest stakeholder feedback;
+- the whole ticket, with comments and stakeholder feedback;
 - the project notes (`<dev root>/ai-notes/<repo>.md`) and the repo's rules (CLAUDE.md / AGENTS.md / CONTRIBUTING);
 - 2 or 3 Explore subagents with narrow questions: where the logic lives, the current flow end to end, existing tests and docs.
 
-Task type: **feature** (design before code) · **edit** (trace today's flow, then extend it, no duplicates) · **bug** (reproduce it before fixing).
-If the ticket is vague or ambiguous, use the `grillme` skill (one question at a time) before the plan.
+Task type: **feature** (design first) · **edit** (trace today's flow, extend it) · **bug** (reproduce first).
+If the ticket is vague, use `grillme` before the plan.
 
 ## 1 · Plan
 **With slices.** If `criteria.md` has `## Slices`, the user names slice K in the run's args (default: the first slice not yet merged) and it is picked first: the contract, the plan, the writer's allowlist and the review cover only slice K's criteria.
 
-Write `<dev root>/handoffs/<ticket>/plan.md` (never in the repo; lite keeps it in the Gate 1 message). On top, the **scope contract**:
+Write `<dev root>/handoffs/<ticket>/plan.md` (never in the repo; lite keeps it in Gate 1). On top, the **scope contract**:
 - **(a) Allowlist:** files and directories that may be touched.
 - **(b) Remove or avoid:** content the stakeholders ask to take out, quoted verbatim.
 - **(c) Not touched:** what stays out.
@@ -92,7 +89,7 @@ Needs `criteria.md` in both modes: if there is no `criteria.md`, stop here and o
 A single message, short and scannable: the contract, the plan summary, the unresolved critic findings and extras, and **all** the questions together. Build nothing until the OK.
 It always carries one verdict line with your recommendation: `Single PR (~N lines, 1 topic)` or `Split into N: signals X, Y`. My OK at Gate 1 accepts it, with no separate question. The default is one slice per run; mention the alternative only when you recommend it. A slice waits for another only if it depends on its code.
 
-**Scoped approvals for protected paths (after my OK, before 2 · Build).** Only in this repo's own ticket worktrees (`<dev root>/worktrees/<repo>/<ticket>`). If the allowlist has paths that `policy.json` `protected_paths` covers, give me in one message this line to run (exact relative paths, no globs): `! python3 -I {{AI_SETUP}}/core/guard/scope.py add <worktree> <path>...`. I run it, not you (it writes `~/.ai-setup/scopes/`, outside the sandbox). Then check with `python3 -I {{AI_SETUP}}/core/guard/scope.py show <worktree>`. Edits to exactly those paths then ask once (a grant lasts 12 h). If the plan needs a protected path that is not in the allowlist, stop and ask me; do not widen the scope yourself. Otherwise skip this step and say so.
+**Scoped approvals for protected paths (after my OK, before 2 · Build).** Only in this repo's own ticket worktrees (`<dev root>/worktrees/<repo>/<ticket>`). If the allowlist has paths that `policy.json` `protected_paths` covers, give me in one message this line to run (exact relative paths, no globs): `! python3 -I {{AI_SETUP}}/core/guard/scope.py add <worktree> <path>...`. I run it, not you. Then check with `python3 -I {{AI_SETUP}}/core/guard/scope.py show <worktree>`. Edits to exactly those paths then ask once (a grant lasts 12 h). If the plan needs a protected path that is not in the allowlist, stop and ask me; do not widen the scope yourself.
 Then the model switch offer (full only, see "Models").
 
 ## 2 · Build
@@ -110,6 +107,7 @@ goal, the contract's allowlist (reject what falls outside), out of scope, how to
 
 ## 3 · Verify ‖ Review (parallel)
 - `leaf-verify` on the worktree → checks receipt.
+- **Security review** (read-only; see `security.md`): when tier is High or `git diff --name-only` hits a sensitive path (storage format, parsers of external text, network code, server/worker handlers, CSP/headers, deploy/CI config, dependency manifests; the repo's `Security-sensitive paths` overrides). No hit: judge the diff; in doubt, run it. Turn 1: `leaf-verify` ‖ security review; turn 2: `sub-review`, whose brief has the findings (no review: `sub-review` runs in turn 1). Claude Code: `/security-review`; elsewhere `checklist (no /security-review)` in that brief. Receipt: `security review: ran (trigger: path|judgment|tier) · findings: <counts per severity>` or `security review: skipped (no sensitive path)`.
 - `sub-review` on the diff against `criteria.md` and, in full, `plan.md` (and the `pr-review-ticket` skill if there is a ticket). Its report goes through
   `python3 -I {{AI_SETUP}}/core/guard/review_report.py` to `<dev root>/reviews/<repo>/<branch>.md` (`header` keeps earlier rounds as `.r<N>.md`); its brief gives the exact `review_report.py log --dir <worktree> --stage 3` command so the round is logged.
   The report's `Tree:` is the reviewed working tree: if the commit has the same tree, the merge gate already takes it as fresh.
@@ -126,7 +124,7 @@ goal, the contract's allowlist (reject what falls outside), out of scope, how to
 A single message with:
 1. **Receipt:** changes made · commands run · their outcome · failures · open doubts.
 2. Acceptance criteria: ✅ / 🟡 / ❌ with evidence.
-3. Draft PR description. Before drafting, read the repo's PR template (`.github/pull_request_template.md`) and fill every section; if none exists, use the format of earlier PRs. Use your writing skill if you have one (lite: simple PR description, no tracker).
+3. Draft PR description. Before drafting, read the repo's PR template (`.github/pull_request_template.md`) and fill every section; if none exists, use the format of earlier PRs.
 4. Pending items and extras found, split into "in scope" and "extras".
 5. Commit SHA (lite: branch + CI ✅ / ❌ / none).
 6. What you need from me: push (unless 3b pushed), PR, tracker (not in lite). Wait for my OK even if the guard allows it.
@@ -138,12 +136,13 @@ Compare `git rev-parse HEAD^{tree}` with the `Tree:` line of `<dev root>/reviews
 - **Same tree** (nothing changed after the stage 3 review, with a report that has a `Tree:` line) and not high tier: no re-review; the stage 3 report stands. Say so in the receipt.
 - **Different tree (either mode), or high tier:** a missing report, or one with no `Tree:` line (the degraded route), counts as a different tree.
   Run `sub-review` on the committed change against `criteria.md` (only slice K's criteria with `## Slices`). Its brief carries only the commit, the path to `criteria.md`, the report path, "slice K" when there are slices, and the exact `review_report.py log --dir <worktree> --stage 4` command; no summary of what was built or passed. `header` keeps the stage 3 report as `<branch>.r<N>.md`.
+  - Security review: re-run only if the fix diff touches a sensitive path or an earlier `security:` row was blocking/major (`security.md`).
   - blocking or major: stop and show it; nothing is fixed or pushed on its own. I decide whether a fix commit goes in the same PR (the one exception to "no intermediate commits"); then this stage runs again on the new commit, within the 2-round cap.
   - Otherwise ask my OK at a follow-up Gate 2 message to post the result as a PR comment with `gh pr comment`, only after my OK (lite: no comment). Nits go in that comment and do not block.
-- The worktree stays until stage 4 is done. Then, if you created the worktree, delete it (leave alone any worktree a workspace manager created). If a scope was added, first give me `! python3 -I {{AI_SETUP}}/core/guard/scope.py clear <worktree>` to run (an unused scope also expires by itself).
+- The worktree stays until stage 4 is done. Then, if you created the worktree, delete it (leave alone any worktree a workspace manager created). If a scope was added, first give me `! python3 -I {{AI_SETUP}}/core/guard/scope.py clear <worktree>` to run.
 - Full: `run_json.py update <ticket> --end`.
 
 ## Running unattended
-- One workspace (one worktree) per ticket with the `flow-ticket` agent (Claude Code or OpenCode). How to launch it in each tool: ai-setup README, section "Adapters".
-- Between gates ask for nothing: what is local, reversible and verifiable just gets done.
+- One workspace (one worktree) per ticket with the `flow-ticket` agent (Claude Code or OpenCode).
+- Between gates ask for nothing: local, reversible, verifiable work just gets done.
 - **Stop and ask** if a new permission is needed, the scope changes, the expected behaviour is unclear or something would have an external effect.
