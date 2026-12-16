@@ -1,0 +1,173 @@
+"""ticket-flow stage 3 security review: conditional, read-only, findings land in the one stage-3 report. Wording checks
+only: prompt text cannot be behaviour-tested."""
+import os, re, sys, tempfile, unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "core", "guard"))
+import review_report
+FLOW_DIR = os.path.join(ROOT, "core", "skills", "ticket-flow")
+
+
+def read(name):
+    with open(os.path.join(FLOW_DIR, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def flat(text):
+    return re.sub(r"\s+", " ", text).lower()
+
+
+def section(text, start):
+    m = re.search(r"^" + re.escape(start) + r".*$", text, re.M)
+    if not m:
+        raise AssertionError(f"no heading starting with: {start}")
+    nxt = re.search(r"^## ", text[m.end():], re.M)
+    return text[m.start():m.end() + nxt.start()] if nxt else text[m.start():]
+
+
+class SkillStage3(unittest.TestCase):
+    def setUp(self):
+        self.text = read("SKILL.md")
+        self.stage = flat(section(self.text, "## 3 · Verify"))
+        self.modes = flat(section(self.text, "## Modes"))
+
+    def test_trigger_is_high_tier_or_a_sensitive_path(self):
+        for needle in ("**security review** (read-only; sensitive paths and details: `security.md`)",
+                       "when tier is high or `git diff --name-only` hits a sensitive path"):
+            self.assertIn(needle, self.stage)
+
+    def test_sequencing_turn_1_then_turn_2(self):
+        self.assertIn("turn 1: `leaf-verify` ‖ security review; turn 2: `sub-review` with findings (no review: `sub-review` runs in turn 1)", self.stage)
+
+    def test_judgment_when_no_path_matches(self):
+        self.assertIn("no hit: judge the diff; in doubt, run it", self.stage)
+
+    def test_receipt_lines(self):
+        self.assertIn("security review: ran (trigger: path|judgment|tier) · findings: <counts per severity>", self.stage)
+        self.assertIn("security review: skipped (no sensitive path)", self.stage)
+
+    def test_tool_and_checklist_fallback(self):
+        self.assertIn("/security-review", self.stage)
+        self.assertIn("else a checklist, receipt: `checklist (no /security-review)`", self.stage)
+
+    def test_a_lite_ticket_on_a_sensitive_path_switches_to_full(self):
+        self.assertIn("so does one whose diff or allowlist touches a sensitive path (`security.md`)", self.modes)
+
+    def test_stage_4_has_the_rerun_rule(self):
+        self.assertIn("security review: re-run only if the fix diff touches a sensitive path or an earlier `security:` row was blocking/major.",
+                      flat(section(self.text, "## 4 · Post-PR")))
+
+
+class SecurityMd(unittest.TestCase):
+    def setUp(self):
+        self.text = flat(read("security.md"))
+        self.raw = read("security.md")
+
+    def test_categories_and_override(self):
+        for needle in ("storage format", "parsers of external text", "network code", "server/worker handlers",
+                       "csp/headers", "deploy/ci config", "dependency manifests",
+                       "`security-sensitive paths`", "overrides"):
+            self.assertIn(needle, self.text)
+
+    def test_judgment_when_no_path_matches(self):
+        self.assertIn("when in doubt, run it (trigger `judgment`)", self.text)
+
+    def test_read_only_and_untracked_files(self):
+        self.assertIn("read-only", self.text)
+        self.assertIn("git add -n", self.text)
+        self.assertIn("index only: no content staged, no commit", self.text)
+
+    def test_checklist_goes_in_the_receipt_with_an_example(self):
+        self.assertIn("security review: ran (trigger: path) · checklist (no /security-review) · findings: minor=1", self.text)
+
+    def test_findings_are_security_rows_in_the_same_table(self):
+        for needle in ("only `sub-review` writes", "same issues table", "no new column", "`file:line`",
+                       "failure scenario", "at most `minor`"):
+            self.assertIn(needle, self.text)
+
+    def test_brief_tells_sub_review_to_prefix_problem_with_security(self):
+        self.assertIn("whose `problem` cell starts with `security:`", self.text)
+
+    def test_brief_header_is_the_one_sub_review_writes(self):
+        with open(os.path.join(ROOT, "core", "agents", "sub-review.md"), encoding="utf-8") as f:
+            header = re.search(r"header row is `(\| severity[^`]*)`", f.read()).group(1)
+        self.assertEqual(header, SIX_COLUMNS)
+        self.assertIn(f"`{SIX_COLUMNS}`", self.raw.replace("\n", " "))
+
+    def test_rerun_rule(self):
+        for needle in ("round 2", "stage 4", "fix diff touches a sensitive path",
+                       "a `blocking` or `major` row whose `problem` starts with `security:`"):
+            self.assertIn(needle, self.text)
+
+    def test_checklist_is_at_most_5_lines(self):
+        m = re.search(r"^## Checklist.*?\n(.*?)(?=^## |\Z)", self.raw, re.M | re.S)
+        self.assertIsNotNone(m, "security.md has no ## Checklist section")
+        items = [l for l in m.group(1).splitlines() if re.match(r"\s*(\d+\.|-) ", l)]
+        self.assertTrue(1 <= len(items) <= 5, f"checklist has {len(items)} lines")
+
+
+SIX_COLUMNS = "| severity | triage | reason | file:line | problem | fix |"
+REPORT = f"""# Review
+Verdict: NEEDS CHANGES
+
+{SIX_COLUMNS}
+|---|---|---|---|---|---|
+| major | fix_now | exploitable | a.py:3 | security: unvalidated path reaches open() | validate |
+| minor | defer | no scenario | b.py:9 | security: possible weak hash | review |
+| minor | fix_now | wrong | c.py:1 | off by one | fix |
+| nit | reject | style | d.py:2 | naming | none |
+"""
+
+
+class SecurityRowsAreCountedUnchanged(unittest.TestCase):
+    """Criterion 4: security findings are plain rows of the 6-column issues table (`problem` starts with `security:`);
+    review_report.py counts them with no change."""
+
+    def test_security_rows_count_under_their_severity(self):
+        self.assertEqual(review_report.findings(REPORT), {"major": 1, "minor": 2, "nit": 1})
+
+    def test_security_rows_keep_their_marker_in_the_problem_cell(self):
+        rows = [r for r in REPORT.splitlines() if "| security:" in r]
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(r.split("|")[5].strip().startswith("security:") for r in rows))
+
+    def test_a_security_blocking_row_is_counted(self):
+        text = f"{SIX_COLUMNS}\n|---|---|---|---|---|---|\n| blocking | fix_now | rce | x.py:1 | security: rce | patch |\n"
+        self.assertEqual(review_report.findings(text), {"blocking": 1})
+
+    def _stage_rounds(self, found_by_round):
+        with tempfile.TemporaryDirectory() as dev:
+            os.makedirs(os.path.join(dev, "logs"))
+            with open(os.path.join(dev, "logs", "reviews.log"), "w", encoding="utf-8") as f:
+                for n, found in found_by_round:  # same field layout as review_report.log
+                    f.write("\t".join(["2026-01-01T00:00:00", "?", "HEAD", str(n), "3", "NEEDS CHANGES", found, "none"]) + "\n")
+            with mock.patch.object(review_report, "git", return_value=None):  # no git: repo "?", branch "HEAD"
+                return review_report.stage_rounds(dev, dev, 3)
+
+    def test_an_open_security_major_keeps_stage_3_open_and_stops_at_round_2(self):
+        found = " ".join(f"{k}={v}" for k, v in review_report.findings(REPORT).items())
+        self.assertEqual(self._stage_rounds([(1, found), (2, found)]), "stage=3 rounds=2 open=1 stop=yes")
+
+    def test_security_findings_at_most_minor_do_not_keep_it_open(self):
+        self.assertEqual(self._stage_rounds([(1, "minor=1"), (2, "minor=2")]), "stage=3 rounds=2 open=0 stop=no")
+
+
+class LiteAndRerun(unittest.TestCase):
+    def setUp(self):
+        self.text = flat(read("security.md"))
+
+    def test_lite_skips_it_when_nothing_sensitive_is_touched(self):
+        self.assertIn("lite: a diff or allowlist that touches a sensitive path switches the ticket to full; otherwise lite skips it",
+                      self.text)
+
+    def test_rerun_is_conditional_not_unconditional(self):
+        self.assertIn("run it again only if", self.text)
+
+    def test_read_only_runs_with_leaf_verify_before_sub_review(self):
+        self.assertIn("read-only: it reports, it never edits", self.text)
+        self.assertIn("turn 1: `leaf-verify` ‖ the security review. turn 2: `sub-review`, with the findings in its brief", self.text)
+
+
+if __name__ == "__main__":
+    unittest.main()
