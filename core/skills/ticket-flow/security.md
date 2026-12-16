@@ -14,9 +14,9 @@ A `Security-sensitive paths` section in the repo's `AGENTS.md` overrides this li
 
 ## Run it
 - Turn 1: `leaf-verify` ‖ the security review. Turn 2: `sub-review`, with the findings in its brief. With no security review, `sub-review` runs in turn 1 with `leaf-verify`.
-- `/security-review` misses untracked files: first `git add -N <new files>` (index only, no commit).
+- `/security-review` misses untracked files: first `git add -N <new files>` (index only: no content staged, no commit).
 - Claude Code: the `/security-review` skill.
-- OpenCode / Codex: no such skill. Add the checklist below to the one `sub-review` brief; the receipt says `checklist (no /security-review)`. With the checklist there is no separate review, so `sub-review` runs in turn 1, with `leaf-verify`.
+- OpenCode / Codex: no such skill. Add the checklist below to the one `sub-review` brief; the receipt says `checklist (no /security-review)`, e.g. `security review: ran (trigger: path) · checklist (no /security-review) · findings: minor=1`. With the checklist there is no separate review, so `sub-review` runs in turn 1, with `leaf-verify`.
 
 ## Checklist
 1. Untrusted input reaching a parser, query, shell, path or template without validation.

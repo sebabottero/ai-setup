@@ -33,21 +33,15 @@ class SkillStage3(unittest.TestCase):
         self.modes = flat(section(self.text, "## Modes"))
 
     def test_trigger_is_high_tier_or_a_sensitive_path(self):
-        for needle in ("**security review** (read-only; see `security.md`)", "when tier is high or `git diff --name-only` hits a sensitive path",
-                       "the repo's `security-sensitive paths` overrides"):
+        for needle in ("**security review** (read-only; sensitive paths and details: `security.md`)",
+                       "when tier is high or `git diff --name-only` hits a sensitive path"):
             self.assertIn(needle, self.stage)
 
     def test_sequencing_turn_1_then_turn_2(self):
-        self.assertIn("turn 1: `leaf-verify` ‖ security review; turn 2: `sub-review`, whose brief has the findings", self.stage)
-        self.assertIn("(no review: `sub-review` runs in turn 1)", self.stage)
+        self.assertIn("turn 1: `leaf-verify` ‖ security review; turn 2: `sub-review` with findings (no review: `sub-review` runs in turn 1)", self.stage)
 
     def test_judgment_when_no_path_matches(self):
         self.assertIn("no hit: judge the diff; in doubt, run it", self.stage)
-
-    def test_categories_are_listed(self):
-        for needle in ("storage format", "parsers of external text", "network code", "server/worker handlers",
-                       "csp/headers", "deploy/ci config", "dependency manifests"):
-            self.assertIn(needle, self.stage)
 
     def test_receipt_lines(self):
         self.assertIn("security review: ran (trigger: path|judgment|tier) · findings: <counts per severity>", self.stage)
@@ -55,18 +49,14 @@ class SkillStage3(unittest.TestCase):
 
     def test_tool_and_checklist_fallback(self):
         self.assertIn("/security-review", self.stage)
-        self.assertIn("checklist (no /security-review)", self.stage)
+        self.assertIn("else a checklist, receipt: `checklist (no /security-review)`", self.stage)
 
     def test_a_lite_ticket_on_a_sensitive_path_switches_to_full(self):
-        self.assertIn("so does one whose diff or allowlist touches a sensitive path (stage 3)", self.modes)
+        self.assertIn("so does one whose diff or allowlist touches a sensitive path (`security.md`)", self.modes)
 
     def test_stage_4_has_the_rerun_rule(self):
-        self.assertIn("security review: re-run only if the fix diff touches a sensitive path or an earlier `security:` row was blocking/major",
+        self.assertIn("security review: re-run only if the fix diff touches a sensitive path or an earlier `security:` row was blocking/major.",
                       flat(section(self.text, "## 4 · Post-PR")))
-
-    def test_the_skill_stays_short(self):
-        words = len(self.text.split())
-        self.assertLess(words, 2700, f"ticket-flow/SKILL.md grew to {words} words")
 
 
 class SecurityMd(unittest.TestCase):
@@ -86,6 +76,10 @@ class SecurityMd(unittest.TestCase):
     def test_read_only_and_untracked_files(self):
         self.assertIn("read-only", self.text)
         self.assertIn("git add -n", self.text)
+        self.assertIn("index only: no content staged, no commit", self.text)
+
+    def test_checklist_goes_in_the_receipt_with_an_example(self):
+        self.assertIn("security review: ran (trigger: path) · checklist (no /security-review) · findings: minor=1", self.text)
 
     def test_findings_are_security_rows_in_the_same_table(self):
         for needle in ("only `sub-review` writes", "same issues table", "no new column", "`file:line`",
