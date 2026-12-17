@@ -1,6 +1,6 @@
 # Stage 3 security review (read only when stage 3 triggers it)
 
-Read-only: it reports, it never edits. Only `sub-review` writes the report.
+Read-only: it never edits files; `git add -N` only marks new files in the index. Only `sub-review` writes the report.
 
 ## Sensitive paths
 Generic categories: storage format, parsers of external text, network code, server/worker handlers, CSP/headers, deploy/CI config, dependency manifests.

@@ -1,4 +1,5 @@
 """core/guard/guard.py: what it must ask or deny, and the gaps only the OS sandbox closes."""
+from pathlib import Path
 import os, shutil, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
@@ -1412,8 +1413,8 @@ class MergeGate(unittest.TestCase):
             with open(path, "w") as f:
                 f.write(text)
         base = path[:-3]
-        self.assertEqual(open(path).read(), "round two\n")  # the merge gate keeps reading <branch>.md
-        self.assertEqual(open(base + ".r1.md").read(), "round one\n")
+        self.assertEqual(Path(path).read_text(), "round two\n")  # the merge gate keeps reading <branch>.md
+        self.assertEqual(Path(base + ".r1.md").read_text(), "round one\n")
         self.assertFalse(os.path.exists(base + ".r2.md"))
 
     def test_header_without_a_later_write_adds_no_round(self):
@@ -1455,7 +1456,7 @@ class MergeGate(unittest.TestCase):
                 f.write(text)
             run = self.review_cli("log", "--dir", self.repo, "--dev-root", self.dev, "--stage", stage)
             self.assertEqual(run.returncode, 0, run.stderr)
-        lines = open(log).read().splitlines()
+        lines = Path(log).read_text().splitlines()
         self.assertEqual(len(lines), 2)
         first, second = [l.split("\t") for l in lines]
         self.assertEqual(first[3:], ["1", "3", "NEEDS CHANGES", "critical=1 warning=1 nit=1", "none"])
