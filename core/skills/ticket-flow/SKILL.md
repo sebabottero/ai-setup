@@ -36,7 +36,7 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
 | Stage 3b | commit + push `ai/<ticket>` + CI | local commit |
 | Close | push if 3b did not, PR; stage 4 if the tree changed | push, PR + stage 4 PR comment |
 
-Lite skips: the tracker, the plan critic, `plan.md`, `run.json`, the model switch and the PR comment. A lite ticket whose allowlist touches `protected_paths` switches to full.
+Lite skips: the tracker, the plan critic, `plan.md`, `run.json`, the model switch and the PR comment. A lite ticket whose allowlist touches `protected_paths` switches to full; so does one whose diff or allowlist touches a sensitive path (`security.md`).
 Never skipped in either mode: written criteria before code, the allowlist, one writer, test first, real checks, one independent review, the 2-round cap, my OK before anything external (except lite's stage 3b push, where `push_allow` allows it).
 
 ## Rules
@@ -110,6 +110,7 @@ goal, the contract's allowlist (reject what falls outside), out of scope, how to
 
 ## 3 · Verify ‖ Review (parallel)
 - `leaf-verify` on the worktree → checks receipt.
+- **Security review** (read-only; sensitive paths and details: `security.md`): when tier is High or `git diff --name-only` hits a sensitive path. No hit: judge the diff; in doubt, run it. Turn 1: `leaf-verify` ‖ security review; turn 2: `sub-review` with findings (no review: `sub-review` runs in turn 1). Claude Code: `/security-review`; else a checklist, receipt: `checklist (no /security-review)`. Receipt: `security review: ran (trigger: path|judgment|tier) · findings: <counts per severity>` or `security review: skipped (no sensitive path)`.
 - `sub-review` on the diff against `criteria.md` and, in full, `plan.md` (and the `pr-review-ticket` skill if there is a ticket). Its report goes through
   `python3 -I {{AI_SETUP}}/core/guard/review_report.py` to `<dev root>/reviews/<repo>/<branch>.md` (`header` keeps earlier rounds as `.r<N>.md`); its brief gives the exact `review_report.py log --dir <worktree> --stage 3` command so the round is logged.
   The report's `Tree:` is the reviewed working tree: if the commit has the same tree, the merge gate already takes it as fresh.
@@ -137,6 +138,7 @@ After the OK: push if not pushed, PR. Then stage 4.
 Compare `git rev-parse HEAD^{tree}` with the `Tree:` line of `<dev root>/reviews/<repo>/<branch>.md`.
 - **Same tree** (nothing changed after the stage 3 review, with a report that has a `Tree:` line) and not high tier: no re-review; the stage 3 report stands. Say so in the receipt.
 - **Different tree (either mode), or high tier:** a missing report, or one with no `Tree:` line (the degraded route), counts as a different tree.
+  Security review: re-run only if the fix diff touches a sensitive path or an earlier `security:` row was blocking/major.
   Run `sub-review` on the committed change against `criteria.md` (only slice K's criteria with `## Slices`). Its brief carries only the commit, the path to `criteria.md`, the report path, "slice K" when there are slices, and the exact `review_report.py log --dir <worktree> --stage 4` command; no summary of what was built or passed. `header` keeps the stage 3 report as `<branch>.r<N>.md`.
   - blocking or major: stop and show it; nothing is fixed or pushed on its own. I decide whether a fix commit goes in the same PR (the one exception to "no intermediate commits"); then this stage runs again on the new commit, within the 2-round cap.
   - Otherwise ask my OK at a follow-up Gate 2 message to post the result as a PR comment with `gh pr comment`, only after my OK (lite: no comment). Nits go in that comment and do not block.
@@ -144,6 +146,6 @@ Compare `git rev-parse HEAD^{tree}` with the `Tree:` line of `<dev root>/reviews
 - Full: `run_json.py update <ticket> --end`.
 
 ## Running unattended
-- One workspace (one worktree) per ticket with the `flow-ticket` agent (Claude Code or OpenCode). How to launch it in each tool: ai-setup README, section "Adapters".
+- One workspace (one worktree) per ticket with the `flow-ticket` agent (Claude Code or OpenCode).
 - Between gates ask for nothing: what is local, reversible and verifiable just gets done.
 - **Stop and ask** if a new permission is needed, the scope changes, the expected behaviour is unclear or something would have an external effect.
