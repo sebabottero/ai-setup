@@ -15,15 +15,22 @@ Based on blog and practice evidence, **not an official standard**; the only part
 4. `CONTRIBUTING.md` is for humans: do not create it unless asked, and do not rely on agents reading it.
 5. Nested `AGENTS.md` only if a subfolder truly has different rules.
 
-## Process (6 steps, one commit each in the target repo; local commit only, no push)
+## Process (7 steps, one commit each in the target repo; local commit only, no push)
 1. **Read and interview.** Detect language and build from marker files (`build.gradle.kts`, `package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`, `pom.xml`…). Find the real verify command (the one CI or the maintainers run) and run it once to see it is green. Then ask the user, **one question at a time, max ~5**, for the real invariants and boundaries ("what must never happen in this codebase, and why?"). Never invent them. Check first whether `AGENTS.md`/`CLAUDE.md` exist: extend, do not overwrite.
 2. **`AGENTS.md`** from `templates/AGENTS.md`, filled with real data only. Delete unused placeholders and the length comment. Keep the **Rules** convention (`E:` or `(until YYYY-MM-DD)`) and fill the **Risk tiers** table (low / medium / high → the review each needs) with the user's real examples.
 3. **`CLAUDE.md`** from `templates/CLAUDE.md` (`@AGENTS.md`). Tell the user the fresh-session check from principle 3.
 4. **Architecture tests, red first.** For each invariant marked E: write the test, temporarily add a violation, see it **fail for the right reason** (message names the rule and the fix), revert, see it green. If today's code already violates the rule, report it and ask; never loosen the rule or add an exemption to pass. Always ask before adding a dependency.
-5. **Decisions and PRs.** Copy, only if missing:
+5. **Static checks.** Put three layers inside the verify command, in this order: strict types (e.g. TypeScript `strict`), a bug-finding linter (type-aware, so it catches floating promises and similar), and an optional formatter. Start from `templates/lint/eslint.config.js` for TypeScript (table below). Rules:
+   - **Every linted file must be in a tsconfig.** With several tsconfigs, add the folders to an `include`, or create a `tsconfig.eslint.json` that extends the main one. A file in none must fail, never be skipped silently.
+   - **Old violations are frozen, never hidden.** If the repo already has violations, run `eslint --suppress-all` (writes `eslint-suppressions.json`) so old ones are recorded and new code must pass. Never disable a rule or add an exemption to go green.
+   - **Run it with `--max-warnings 0`** in the package.json script that the verify command calls, so a warning fails the build.
+   - **Ask the user before adding a dependency**, and warn that the lockfile change makes the PR look over 400 lines (the CI diff-size warning will fire).
+   - Optional TS 7 shim in the template is a `shortcut:`: if you keep it, add a rule with `(until YYYY-MM-DD)` to the target `AGENTS.md`.
+   - Run it once, plant one bug, see it **fail**, revert, see it green.
+6. **Decisions and PRs.** Copy, only if missing:
    - `templates/decisions/000-template.md` → `docs/decisions/000-template.md`: one short file per product decision (Context · Decision · Why · Alternatives · Date), so decisions live in the repo, not in someone's notes.
    - `templates/.github/pull_request_template.md` → `.github/pull_request_template.md`: every PR links its criteria, maps each criterion to a test, attaches the reviewer report and names its risk tier.
-6. **Minimal CI** from `templates/ci-github-actions.yml` → `.github/workflows/test.yml`: pinned action versions, no secrets, test/debug only, same command as the verify command. It includes a step that **warns** (never fails) when a PR changes more than 400 lines, and an optional e2e job, commented, with how to enable it: enable it only if the project has an e2e run that passes locally. It cannot be run locally: tell the user the check is the Actions tab green after they push (you do not push).
+7. **Minimal CI** from `templates/ci-github-actions.yml` → `.github/workflows/test.yml`: pinned action versions, no secrets, test/debug only, same command as the verify command. It includes a step that **warns** (never fails) when a PR changes more than 400 lines, and an optional e2e job, commented, with how to enable it: enable it only if the project has an e2e run that passes locally. It cannot be run locally: tell the user the check is the Actions tab green after they push (you do not push).
 
 ## Tool per language (step 4)
 | Language | Tool to propose | Status |
@@ -36,6 +43,16 @@ Based on blog and practice evidence, **not an official standard**; the only part
 
 Language not listed: say so and fall back to the file scan. Never claim an untested row works.
 
+## Static checks per stack (step 5)
+| Stack | Types → linter → formatter | Status |
+|---|---|---|
+| TypeScript | `strict` → typescript-eslint `recommendedTypeChecked` (`templates/lint/eslint.config.js`) → optional Prettier | **Proven**: planted bugs 3/3 found with type-aware config, 0/3 without; `--suppress-all` freezes old and fails new |
+| Python | mypy or pyright strict → ruff | Untested, verify in a real project |
+| Kotlin | compiler warnings as errors → detekt, ktlint | Untested, verify in a real project |
+| Go | `go vet` → golangci-lint → gofmt | Untested, verify in a real project |
+
+Never claim an untested row works.
+
 ## File-scan recipe (any language)
 - Walk the source dir, read each file, flag lines matching a forbidden pattern (e.g. a layer importing a framework) or files outside an allowed list.
 - Fail with a message: the rule, the reason, what to do instead, and every `file:line` found.
@@ -47,6 +64,7 @@ List each file created or extended, one line each, and say which already existed
 - `AGENTS.md` (Rules convention + Risk tiers) · `CLAUDE.md`
 - `docs/decisions/000-template.md` · `.github/pull_request_template.md`
 - `.github/workflows/test.yml` (from `ci-github-actions.yml`)
+- the lint config (`eslint.config.js`, from `templates/lint/eslint.config.js`) and the verify script that runs it, plus `eslint-suppressions.json` if old violations were frozen
 - every architecture test, with the rule it enforces and "seen red, then green".
 
 ## Done when
