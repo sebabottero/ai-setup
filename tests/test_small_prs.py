@@ -6,6 +6,7 @@ import os, re, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 GRILLME = os.path.join(ROOT, "core", "skills", "grillme", "SKILL.md")
 TICKET_FLOW = os.path.join(ROOT, "core", "skills", "ticket-flow", "SKILL.md")
+PLAN_EXTRAS = os.path.join(ROOT, "core", "skills", "ticket-flow", "plan-extras.md")
 AGENTS = os.path.join(ROOT, "core", "AGENTS.md")
 SUB_REVIEW = os.path.join(ROOT, "core", "agents", "sub-review.md")
 
@@ -48,7 +49,7 @@ class SmallPrs(unittest.TestCase):
 
     def test_4_slice_k_scopes_plan_allowlist_and_review(self):
         self.assert_all(
-            TICKET_FLOW, "has `## slices`", "slice k", "plan, the writer's allowlist and the review", "names slice k in the run's args", "first slice not yet merged",
+            PLAN_EXTRAS, "has `## slices`", "slice k", "plan, the writer's allowlist and the review", "names slice k in the run's args", "first slice not yet merged",
         )
 
     def test_5_agents_rule_for_sessions_without_ticket_flow_expires(self):

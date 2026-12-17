@@ -88,7 +88,22 @@ class Flow(unittest.TestCase):
 
     def test_the_skill_stays_short(self):
         words = len(self.text.split())
-        self.assertLess(words, 2800, f"ticket-flow/SKILL.md grew to {words} words; keep the slimmed flow short")
+        self.assertLess(words, 2250, f"ticket-flow/SKILL.md grew to {words} words; keep the slimmed flow short")
+
+    def test_the_support_files_exist_and_say_when_to_read_them(self):
+        for name in ("post-pr.md", "plan-extras.md", "full-ops.md"):
+            with open(os.path.join(os.path.dirname(TICKET_FLOW), name), encoding="utf-8") as f:
+                self.assertTrue(f.readline().startswith("Read when"), f"{name} must open with a 'Read when' line")
+
+    def test_skill_points_to_the_support_files_and_names_the_pr_call(self):
+        text = self.text
+        for needle in ("`post-pr.md`", "`plan-extras.md`", "`full-ops.md`", "--pr N"):
+            self.assertIn(needle, text)
+
+    def test_stage_4_pointer_covers_the_same_tree_case(self):
+        stage = flat(section(self.text, "## 4 · Post-PR"))
+        for needle in ("always at the end of every ticket, same tree included", "`scope.py clear`", "`--end`"):
+            self.assertIn(needle, stage)
 
 
 if __name__ == "__main__":

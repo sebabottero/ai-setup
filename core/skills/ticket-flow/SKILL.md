@@ -5,7 +5,7 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
 
 # A ticket end to end, with minimal supervision
 
-## Map
+## Checklist (both modes)
 ```
 0 Understand ‖ Explore x N ──► 1 Plan ──► ⛔ GATE 1 ──► 2 Build (one writer, one worktree) ──► 3 Verify ‖ Review ──► 3b Commit (lite: + push + CI) ──► ⛔ GATE 2 ──► PR
                                + critic (high tier)      bug: failing test first               leaf-verify ‖ sub-review   (4 re-review if changed)
@@ -13,7 +13,6 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
 ```
 `‖` = in parallel, in the same turn.
 
-## Checklist (both modes)
 1. `<dev root>/handoffs/<ticket>/criteria.md` exists. If not, stop and offer `grillme`, which writes it there (lite: ask it for the short form, Goal + 1-3 criteria); then start again at step 1.
 2. Understand in parallel (stage 0).
 3. Plan with the scope contract on top (stage 1).
@@ -48,15 +47,6 @@ Never skipped in either mode: written criteria before code, the allowlist, one w
 - No intermediate commits: nothing is committed before stage 3b; after it, only fix commits (red CI, a lite Gate 2 change, stage 4).
 - **Missing capability:** with no subagents, do the reading or the review yourself and write "no subagent: <stage>" in the receipt; with no tracker connector, ask me to paste the ticket. Never invent context.
 
-## Models: strong to plan, balanced to execute (full only)
-Stages 0-1 run on the strong model. After my OK at Gate 1, offer a switch to the balanced model: write `<dev root>/handoffs/<ticket>/handoff.md` with the `session-handoff` skill (ticket, worktree, branch, base, allowlist and out of scope, paths of `criteria.md`, `plan.md` and `plan-critic.md`, the slice, next stage = 2 · Build), then one message: its path, `/clear`, `/model` (or the OpenCode model picker), and one copy-paste prompt that resumes at stage 2 and first runs `python3 -I {{AI_SETUP}}/core/guard/run_json.py update <ticket> --session auto`. I run `/clear` and the switch; "keep" goes straight to stage 2.
-No offer when you are already on the balanced model, unsure which model you are on (read your own model name from your context; never guess it), or the tool has no model switch.
-
-## Run record (full only)
-`<dev root>/handoffs/<ticket>/run.json` is the journal of the run, for reading afterwards: nothing resumes from it. Write it only with
-`python3 -I {{AI_SETUP}}/core/guard/run_json.py update <ticket> [--session auto] [--branch B] [--pr N] [--report PATH] [--end]` (every call adds, never rewrites):
-at Gate 1 after my OK (`--session auto --branch`), first thing after a model switch, before any stage 2 work (`--session auto`, so it lists both sessions), at the PR (`--pr N`) and at the end (`--end`). Review rounds live in `reviews.log`, not here. A failed call never stops the ticket: say so in the receipt.
-
 ## 0 · Understand (parallel)
 In the same turn:
 - the whole ticket, with comments (through the tracker connector) and the latest stakeholder feedback;
@@ -67,8 +57,6 @@ Task type: **feature** (design before code) · **edit** (trace today's flow, the
 If the ticket is vague or ambiguous, use the `grillme` skill (one question at a time) before the plan.
 
 ## 1 · Plan
-**With slices.** If `criteria.md` has `## Slices`, the user names slice K in the run's args (default: the first slice not yet merged) and it is picked first: the contract, the plan, the writer's allowlist and the review cover only slice K's criteria.
-
 Write `<dev root>/handoffs/<ticket>/plan.md` (never in the repo; lite keeps it in the Gate 1 message). On top, the **scope contract**:
 - **(a) Allowlist:** files and directories that may be touched.
 - **(b) Remove or avoid:** content the stakeholders ask to take out, quoted verbatim.
@@ -80,20 +68,16 @@ Then: goal in 1 or 2 sentences; the writer's steps, in order, with the files eac
 a **criteria map**: each criterion → the step(s) and test that cover it. A step with no criterion is extra scope: drop it, or list it under "extras" in the Gate 1 summary.
 After my OK, every edit or writer brief rejects files outside the allowlist and proposes them as a separate change.
 
-**Plan critic (full, high tier or when I ask).** One `sub-review` (read-only, one round) attacks `plan.md` with a fixed question: what breaks, what is missing, what is extra?
-Its input is `plan.md`, `criteria.md` and the contract; it returns its findings as its message and skips the report step (step 5), so nothing is written at the review report path the merge gate reads. The orchestrator always saves that text to `<dev root>/handoffs/<ticket>/plan-critic.md` (the critic stays read-only and writes no file).
-Fix what it finds inside the contract and `criteria.md`; a fix that would change either is unresolved and goes to Gate 1.
+**Plan critic, slices, writing `## Slices`:** read `plan-extras.md` when `criteria.md` has `## Slices`, the tier is high or I ask for the critic, or Gate 1 recommends a split.
 
 **Split signal.** One strong signal (mixed topics such as refactor + behaviour change, or >400 lines estimated) or two weak ones (several modules or layers, independently testable criteria): propose a split. Below ~150 estimated lines it is always a single PR, with no discussion.
-If Gate 1 recommends a split and `criteria.md` has no `## Slices`, write that section (criteria numbers per PR, with dependencies) into `criteria.md` right after my OK; the build then runs slice 1.
 
 ## ⛔ GATE 1: contract and plan approval
 Needs `criteria.md` in both modes: if there is no `criteria.md`, stop here and offer `grillme` (checklist step 1).
 A single message, short and scannable: the contract, the plan summary, the unresolved critic findings and extras, and **all** the questions together. Build nothing until the OK.
 It always carries one verdict line with your recommendation: `Single PR (~N lines, 1 topic)` or `Split into N: signals X, Y`. My OK at Gate 1 accepts it, with no separate question. The default is one slice per run; mention the alternative only when you recommend it. A slice waits for another only if it depends on its code.
 
-**Scoped approvals for protected paths (after my OK, before 2 · Build).** Only in this repo's own ticket worktrees (`<dev root>/worktrees/<repo>/<ticket>`). If the allowlist has paths that `policy.json` `protected_paths` covers, give me in one message this line to run (exact relative paths, no globs): `! python3 -I {{AI_SETUP}}/core/guard/scope.py add <worktree> <path>...`. I run it, not you (it writes `~/.ai-setup/scopes/`, outside the sandbox). Then check with `python3 -I {{AI_SETUP}}/core/guard/scope.py show <worktree>`. Edits to exactly those paths then ask once (a grant lasts 12 h). If the plan needs a protected path that is not in the allowlist, stop and ask me; do not widen the scope yourself. Otherwise skip this step and say so.
-Then the model switch offer (full only, see "Models").
+**After my OK (full only):** read `full-ops.md`: scoped approvals for protected paths first, then the model switch offer, then the run record calls (Gate 1, model switch, PR, end).
 
 ## 2 · Build
 One writer, the `sub-builder` agent, in the worktree, with a brief made with the `session-handoff` skill:
@@ -132,18 +116,14 @@ A single message with:
 5. Commit SHA (lite: branch + CI ✅ / ❌ / none).
 6. What you need from me: push (unless 3b pushed), PR, tracker (not in lite). Wait for my OK even if the guard allows it.
 
-After the OK: push if not pushed, PR. Then stage 4.
+After the OK: push if not pushed, PR. Full: right after the PR, `run_json.py update <ticket> --pr N` (call syntax in `full-ops.md`). Then stage 4.
 
 ## 4 · Post-PR re-review (only when needed)
 Compare `git rev-parse HEAD^{tree}` with the `Tree:` line of `<dev root>/reviews/<repo>/<branch>.md`.
 - **Same tree** (nothing changed after the stage 3 review, with a report that has a `Tree:` line) and not high tier: no re-review; the stage 3 report stands. Say so in the receipt.
 - **Different tree (either mode), or high tier:** a missing report, or one with no `Tree:` line (the degraded route), counts as a different tree.
-  Security review: re-run only if the fix diff touches a sensitive path or an earlier `security:` row was blocking/major.
-  Run `sub-review` on the committed change against `criteria.md` (only slice K's criteria with `## Slices`). Its brief carries only the commit, the path to `criteria.md`, the report path, "slice K" when there are slices, and the exact `review_report.py log --dir <worktree> --stage 4` command; no summary of what was built or passed. `header` keeps the stage 3 report as `<branch>.r<N>.md`.
-  - blocking or major: stop and show it; nothing is fixed or pushed on its own. I decide whether a fix commit goes in the same PR (the one exception to "no intermediate commits"); then this stage runs again on the new commit, within the 2-round cap.
-  - Otherwise ask my OK at a follow-up Gate 2 message to post the result as a PR comment with `gh pr comment`, only after my OK (lite: no comment). Nits go in that comment and do not block.
-- The worktree stays until stage 4 is done. Then, if you created the worktree, delete it (leave alone any worktree a workspace manager created). If a scope was added, first give me `! python3 -I {{AI_SETUP}}/core/guard/scope.py clear <worktree>` to run (an unused scope also expires by itself).
-- Full: `run_json.py update <ticket> --end`.
+
+**Read `post-pr.md` in two cases:** (1) for the re-review and PR comment, when the tree is different or the tier is high; (2) always at the end of every ticket, same tree included, for the worktree cleanup, `scope.py clear` and `--end`.
 
 ## Running unattended
 - One workspace (one worktree) per ticket with the `flow-ticket` agent (Claude Code or OpenCode).

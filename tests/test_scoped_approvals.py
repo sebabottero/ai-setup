@@ -450,12 +450,14 @@ class SelfCheck(Base):
 
 class TicketFlowGate(unittest.TestCase):
     def test_gate_1_writes_the_scope_with_the_helper_and_stops_on_a_missing_path(self):
-        with open(os.path.join(ROOT, "core", "skills", "ticket-flow", "SKILL.md")) as f:
+        with open(os.path.join(ROOT, "core", "skills", "ticket-flow", "full-ops.md")) as f:
             text = f.read()
+        with open(os.path.join(ROOT, "core", "skills", "ticket-flow", "post-pr.md")) as f:
+            post_pr = f.read()
         self.assertIn("{{AI_SETUP}}/core/guard/scope.py add", text)
         self.assertIn("not in the allowlist", text)
         self.assertIn("! python3 -I {{AI_SETUP}}/core/guard/scope.py add", text)  # the owner runs it: the sandbox cannot write the scope
-        self.assertIn("scope.py clear", text)  # and it is cleared when the worktree is deleted
+        self.assertIn("scope.py clear", post_pr)  # and it is cleared when the worktree is deleted
 
 
 if __name__ == "__main__":

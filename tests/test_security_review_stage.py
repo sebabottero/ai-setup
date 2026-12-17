@@ -56,7 +56,7 @@ class SkillStage3(unittest.TestCase):
 
     def test_stage_4_has_the_rerun_rule(self):
         self.assertIn("security review: re-run only if the fix diff touches a sensitive path or an earlier `security:` row was blocking/major.",
-                      flat(section(self.text, "## 4 · Post-PR")))
+                      flat(read("post-pr.md")))
 
 
 class SecurityMd(unittest.TestCase):
