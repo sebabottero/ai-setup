@@ -11,6 +11,7 @@ EXPECTED = {
     "decisions/000-template.md",  # copied to docs/decisions/ in the target repo
     ".github/pull_request_template.md",
     "ci-github-actions.yml",
+    "lint/eslint.config.js",
 }
 
 
@@ -70,6 +71,48 @@ class OtherTemplates(unittest.TestCase):
         text = read(TEMPLATES, ".github", "pull_request_template.md")
         for field in ("Criteria", "criteria.md", "Tests", "Reviewer report", "Risk tier"):
             self.assertIn(field, text)
+
+
+class StaticChecks(unittest.TestCase):
+    """The static-checks step: strict types -> bug-finding linter -> optional formatter, inside the verify command."""
+
+    def setUp(self):
+        self.skill = read(SKILL_DIR, "SKILL.md")
+        self.step = section(self.skill, "Static checks per stack")
+
+    def test_process_has_seven_steps_with_static_checks(self):
+        self.assertIn("Process (7 steps", self.skill)
+        self.assertRegex(self.skill, r"(?m)^5\. \*\*Static checks")
+        self.assertRegex(self.skill, r"(?m)^6\. \*\*Decisions and PRs")
+        self.assertRegex(self.skill, r"(?m)^7\. \*\*Minimal CI")
+
+    def test_table_marks_only_typescript_proven(self):
+        self.assertIsNotNone(self.step, "SKILL.md needs a '## Static checks per stack' section")
+        rows = {l.split("|")[1].strip(): l for l in self.step.splitlines() if l.startswith("| ")}
+        self.assertIn("proven", rows["TypeScript"].lower())
+        self.assertNotIn("untested", rows["TypeScript"].lower())
+        for lang in ("Python", "Kotlin", "Go"):
+            self.assertIn("untested", rows[lang].lower(), lang)
+
+    def test_step_rules(self):
+        step = re.search(r"(?ms)^5\. \*\*Static checks.*?(?=^6\. )", self.skill)
+        self.assertIsNotNone(step, "step 5 'Static checks' missing")
+        text = step.group(0)
+        for needle in ("tsconfig.eslint.json", "--suppress-all", "lockfile", "400", "verify command"):
+            self.assertIn(needle, text)
+        self.assertRegex(text, r"(?i)ask(ing)? (the user )?before")
+
+    def test_eslint_template(self):
+        text = read(TEMPLATES, "lint", "eslint.config.js")
+        for needle in ("recommendedTypeChecked", "projectService", "reportUnusedDisableDirectives",
+                       "--max-warnings 0", "package.json", "(until YYYY-MM-DD)"):
+            self.assertIn(needle, text)
+        self.assertRegex(text, r"(?m)^\s*//.*shortcut:")
+        self.assertIn("typescript/", text, "the shim must also redirect typescript/ subpaths")
+        self.assertIn("await import('typescript-eslint')", text, "static imports would run before the shim")
+
+    def test_receipt_lists_lint_config(self):
+        self.assertIn("eslint.config.js", section(self.skill, "Receipt"))
 
 
 class CiDiffSize(unittest.TestCase):
