@@ -165,7 +165,7 @@ class LiteAndRerun(unittest.TestCase):
         self.assertIn("run it again only if", self.text)
 
     def test_read_only_runs_with_leaf_verify_before_sub_review(self):
-        self.assertIn("read-only: it reports, it never edits", self.text)
+        self.assertIn("read-only: it never edits files; `git add -n` only marks new files in the index", self.text)
         self.assertIn("turn 1: `leaf-verify` ‖ the security review. turn 2: `sub-review`, with the findings in its brief", self.text)
 
 

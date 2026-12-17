@@ -1,6 +1,7 @@
 """backup.sh --full / --restore: allowlist only, secrets never copied, round-trip, no overwrite. A fake `age` stands in for the real one."""
 import json
 import os
+from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
@@ -94,22 +95,22 @@ class BackupFull(unittest.TestCase):
                     "Dev/side-project/models/big.bin", "Dev/side-project/exports/big.mp4"):
             self.assertNotIn(bad, names)
         self.assertTrue(os.path.exists(os.path.join(self.dest, "RESTORE.md")))
-        self.assertNotIn("SECRET", open(age_file, "rb").read().decode("latin1"))
+        self.assertNotIn("SECRET", Path(age_file).read_bytes().decode("latin1"))
 
     def test_round_trip_and_no_overwrite(self):
         age_file, _ = self.make()
         with tempfile.TemporaryDirectory() as out:
             r = self.run_sh("--restore", age_file, "--home", out)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(open(f"{out}/Dev/handoffs/a.md").read(), "handoff")
-            self.assertEqual(open(f"{out}/.claude/projects/p1/memory/m.md").read(), "memory")
+            self.assertEqual(Path(f"{out}/Dev/handoffs/a.md").read_text(), "handoff")
+            self.assertEqual(Path(f"{out}/.claude/projects/p1/memory/m.md").read_text(), "memory")
             write(f"{out}/.gitconfig", "changed")
             r = self.run_sh("--restore", age_file, "--home", out)
             self.assertIn(".gitconfig", r.stdout)
-            self.assertEqual(open(f"{out}/.gitconfig").read(), "changed")
+            self.assertEqual(Path(f"{out}/.gitconfig").read_text(), "changed")
             self.run_sh("--restore", age_file, "--home", out, "--force")
-            self.assertEqual(open(f"{out}/.gitconfig").read(), "[user]")
-            self.assertEqual(open(f"{out}/.gitconfig.bak").read(), "changed")
+            self.assertEqual(Path(f"{out}/.gitconfig").read_text(), "[user]")
+            self.assertEqual(Path(f"{out}/.gitconfig.bak").read_text(), "changed")
 
     def test_dirty_repo_warns_without_blocking(self):
         repo = os.path.join(self.home, "Dev/repos/r")
