@@ -118,6 +118,96 @@ class ContextNotice(Base):
         self.assertEqual(out["systemMessage"], "Context is 160k tokens.")
 
 
+def prompt(content="hi", **extra):
+    return {"type": "user", "message": {"role": "user", "content": content}, **extra}
+
+
+class TurnCap(Base):
+    def transcript_of(self, lines):
+        path = os.path.join(self.dir, "turns.jsonl")
+        with open(path, "w") as f:
+            for line in lines:
+                f.write(json.dumps(line) + "\n")
+        return path
+
+    def prompts(self, n):
+        return self.transcript_of([prompt() for _ in range(n)])
+
+    def notice(self, path, session="s1"):
+        return context_notice.notice(path, session, self.dir)
+
+    def test_counts_only_real_user_prompts(self):
+        path = self.transcript_of([
+            prompt("typed"), prompt([{"type": "text", "text": "with image"}]),
+            prompt([{"type": "tool_result", "content": "ok"}]),  # tool output, not a turn
+            prompt("injected", isMeta=True), prompt("subagent", isSidechain=True),
+            prompt("<task-notification>", origin={"kind": "task-notification"}),
+            prompt("summary", isCompactSummary=True),
+            prompt("typed, new format", origin={"kind": "human"}),
+            turn(50_000)])
+        self.assertEqual(context_notice.user_turns(path), 3)
+
+    def test_turn_failure_keeps_the_token_notice(self):
+        bad_state = os.path.join(self.dir, "claude-context-notice-s9-turns")
+        os.mkdir(bad_state)  # reading and writing it raises OSError
+        path = self.transcript_of([prompt() for _ in range(100)] + [turn(160_000)])
+        self.assertIn("160k", self.notice(path, "s9"))
+
+    def test_silent_at_99(self):
+        self.assertIsNone(self.notice(self.prompts(99)))
+
+    def test_pending_at_100_once(self):
+        path = self.prompts(100)
+        msg = self.notice(path)
+        self.assertIn("next pause", msg)
+        self.assertIn("100", msg)
+        self.assertIn("launch-handoff", msg)
+        self.assertNotIn("\n", msg)
+        self.assertIsNone(self.notice(path))  # no nagging
+        self.assertIsNone(self.notice(self.prompts(119)))
+
+    def test_hard_cap_at_120_once(self):
+        self.assertIn("next pause", self.notice(self.prompts(100)))
+        path = self.prompts(120)
+        self.assertIn("hand off now", self.notice(path))
+        self.assertIsNone(self.notice(path))
+
+    def test_jumping_straight_to_hard_cap(self):
+        self.assertIn("hand off now", self.notice(self.prompts(125)))
+
+    def test_env_overrides_cap(self):
+        os.environ["CLAUDE_TURN_CAP"] = "10"
+        try:
+            self.assertIsNone(self.notice(self.prompts(9)))
+            self.assertIn("next pause", self.notice(self.prompts(10)))
+            self.assertIn("hand off now", self.notice(self.prompts(30)))
+        finally:
+            del os.environ["CLAUDE_TURN_CAP"]
+
+    def test_invalid_env_falls_back_to_100(self):
+        os.environ["CLAUDE_TURN_CAP"] = "abc"
+        try:
+            self.assertEqual(context_notice.turn_cap(), 100)
+        finally:
+            del os.environ["CLAUDE_TURN_CAP"]
+
+    def test_sessions_are_independent(self):
+        path = self.prompts(100)
+        self.assertIsNotNone(self.notice(path, "a"))
+        self.assertIsNotNone(self.notice(path, "b"))
+
+    def test_turns_and_tokens_give_one_line(self):
+        path = self.transcript_of([prompt() for _ in range(100)] + [turn(160_000)])
+        msg = self.notice(path)
+        self.assertIn("next pause", msg)
+        self.assertIn("160k", msg)
+        self.assertNotIn("\n", msg)
+
+    def test_token_notice_unaffected_below_cap(self):
+        path = self.transcript_of([prompt() for _ in range(5)] + [turn(160_000)])
+        self.assertNotIn("Turn", self.notice(path))
+
+
 class UsageReport(Base):
     def test_summary(self):
         path = self.transcript(40_000, 200_000)
