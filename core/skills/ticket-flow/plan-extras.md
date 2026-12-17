@@ -1,0 +1,9 @@
+Read when `criteria.md` has `## Slices`, the tier is high or I ask for the plan critic, or Gate 1 recommends a split.
+
+**With slices.** If `criteria.md` has `## Slices`, the user names slice K in the run's args (default: the first slice not yet merged) and it is picked first: the contract, the plan, the writer's allowlist and the review cover only slice K's criteria.
+
+**Plan critic (full, high tier or when I ask).** One `sub-review` (read-only, one round) attacks `plan.md` with a fixed question: what breaks, what is missing, what is extra?
+Its input is `plan.md`, `criteria.md` and the contract; it returns its findings as its message and skips the report step (step 5), so nothing is written at the review report path the merge gate reads. The orchestrator always saves that text to `<dev root>/handoffs/<ticket>/plan-critic.md` (the critic stays read-only and writes no file).
+Fix what it finds inside the contract and `criteria.md`; a fix that would change either is unresolved and goes to Gate 1.
+
+**Writing `## Slices`.** If Gate 1 recommends a split and `criteria.md` has no `## Slices`, write that section (criteria numbers per PR, with dependencies) into `criteria.md` right after my OK; the build then runs slice 1.
