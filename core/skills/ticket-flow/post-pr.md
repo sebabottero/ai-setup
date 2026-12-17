@@ -7,4 +7,4 @@ Read when stage 4 applies after the PR is open (a different tree or high tier, s
   - blocking or major: stop and show it; nothing is fixed or pushed on its own. I decide whether a fix commit goes in the same PR (the one exception to "no intermediate commits"); then this stage runs again on the new commit, within the 2-round cap.
   - Otherwise ask my OK at a follow-up Gate 2 message to post the result as a PR comment with `gh pr comment`, only after my OK (lite: no comment). Nits go in that comment and do not block.
 - The worktree stays until stage 4 is done. Then, if you created the worktree, delete it (leave alone any worktree a workspace manager created). If a scope was added, first give me `! python3 -I {{AI_SETUP}}/core/guard/scope.py clear <worktree>` to run (an unused scope also expires by itself).
-- Full: `run_json.py update <ticket> --end`.
+- Full: `python3 -I {{AI_SETUP}}/core/guard/run_json.py update <ticket> --end`.

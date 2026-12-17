@@ -116,7 +116,7 @@ A single message with:
 5. Commit SHA (lite: branch + CI ✅ / ❌ / none).
 6. What you need from me: push (unless 3b pushed), PR, tracker (not in lite). Wait for my OK even if the guard allows it.
 
-After the OK: push if not pushed, PR. Full: right after the PR, `run_json.py update <ticket> --pr N` (call syntax in `full-ops.md`). Then stage 4.
+After the OK: push if not pushed, PR. Full: right after the PR, `python3 -I {{AI_SETUP}}/core/guard/run_json.py update <ticket> --pr N`. Then stage 4.
 
 ## 4 · Post-PR re-review (only when needed)
 Compare `git rev-parse HEAD^{tree}` with the `Tree:` line of `<dev root>/reviews/<repo>/<branch>.md`.

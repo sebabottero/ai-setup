@@ -100,6 +100,14 @@ class Flow(unittest.TestCase):
         for needle in ("`post-pr.md`", "`plan-extras.md`", "`full-ops.md`", "--pr N"):
             self.assertIn(needle, text)
 
+    def test_run_json_calls_outside_full_ops_carry_the_full_prefix(self):
+        # run_json.py is not on PATH: a bare `run_json.py update` fails when full-ops.md is not read.
+        prefix = "python3 -I {{AI_SETUP}}/core/guard/run_json.py update <ticket>"
+        for name, flag in (("SKILL.md", "--pr N"), ("post-pr.md", "--end")):
+            with open(os.path.join(os.path.dirname(TICKET_FLOW), name), encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn(f"{prefix} {flag}", text, f"{name} must carry the full run_json.py call with {flag}")
+
     def test_stage_4_pointer_covers_the_same_tree_case(self):
         stage = flat(section(self.text, "## 4 · Post-PR"))
         for needle in ("always at the end of every ticket, same tree included", "`scope.py clear`", "`--end`"):
