@@ -41,4 +41,6 @@ The other session cannot see this conversation: everything it needs goes in the 
 Receipt: changes made · commands run · their outcome · failures · open doubts.
 ```
 
+If a `launch-handoff` skill is installed, it may start the next session from this file: when it does, you stop writing; otherwise carry on as that skill says.
+
 Before handing it over, check that it makes sense without having read this conversation.
