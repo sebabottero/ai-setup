@@ -61,6 +61,9 @@ class OneFlow(unittest.TestCase):
                        "real checks", "one independent review", "the 2-round cap", "my ok before anything external"):
             self.assertIn(needle, flow)
 
+    def test_a_scope_change_stops_the_run(self):
+        self.assertIn("**stop and ask** only on a new permission, scope change", flat(section(self.text, "## Rules")))
+
     def test_protected_paths_in_the_allowlist_get_scoped_approvals(self):
         gate = flat(section(self.text, "## ⛔ GATE 1"))
         self.assertIn("`protected_paths`", gate)

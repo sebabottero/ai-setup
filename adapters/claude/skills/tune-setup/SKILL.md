@@ -12,7 +12,7 @@ Goal: criteria that follow how the user really works. Propose, never apply on yo
 3. **Propose** one small change per piece, each with the number that supports it:
    - `coach` (`core/skills/coach/SKILL.md`, step 2): which task types need a stronger model or more effort, and which are over-served.
    - context notice (`adapters/claude/hooks/context_notice.py`, defaults 150k / 50k): move START/STEP only if friction jumps in the longer-session bucket.
-   - `ticket-flow` (`core/skills/ticket-flow/SKILL.md`): the 2-round fix limit and the model per stage, only if Agent sessions show a real gap.
+   - `ticket-flow` (`core/skills/ticket-flow/SKILL.md`): the 2-round fix limit and when each extra turns on, only if Agent sessions show a real gap.
    - `grillme` (`core/skills/grillme/SKILL.md`): when to suggest it. If `wrong_approach` and `misunderstood_request` lead the friction, make the trigger earlier.
 4. **Gate.** Show the diff as a table (piece · today · proposed · evidence) and wait for approval. Then edit, run `python3 -m unittest discover -s tests`, update the cheatsheet piece (`grep -n`, never read it whole), and stop before commit: the user commits.
 
