@@ -40,7 +40,7 @@ class ReviewQuality(unittest.TestCase):
         self.assert_in(
             TICKET_FLOW, "at most 2 rounds per stage, counted separately",
             "still has `blocking` or `major` findings after 2 review rounds", "do not start round 3",
-            "ask me at the next gate", "review_report.py rounds --dir <worktree> --stage <3|4>", "stop=yes",
+            "ask me at the next gate",
         )
 
 

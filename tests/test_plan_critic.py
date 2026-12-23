@@ -4,7 +4,7 @@ import os, re, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 TICKET_FLOW = os.path.join(ROOT, "core", "skills", "ticket-flow", "SKILL.md")
-PLAN_EXTRAS = os.path.join(ROOT, "core", "skills", "ticket-flow", "plan-extras.md")
+EXTRAS = os.path.join(ROOT, "core", "skills", "ticket-flow", "extras.md")
 SUB_REVIEW = os.path.join(ROOT, "core", "agents", "sub-review.md")
 
 
@@ -24,35 +24,35 @@ class PlanCritic(unittest.TestCase):
         self.assert_in(
             TICKET_FLOW,
             "a **criteria map**: each criterion → the step(s) and test that cover it",
-            "a step with no criterion is extra scope", "list it under \"extras\" in the gate 1 summary",
+            "a step with no criterion is extra scope", "list it as out of scope in the gate 1 summary",
         )
 
-    def test_2_critic_runs_on_full_route_high_tier_one_round_before_gate_1(self):
+    def test_2_critic_runs_on_high_tier_one_round_before_gate_1(self):
         self.assert_in(
-            PLAN_EXTRAS,
-            "**plan critic (full, high tier or when i ask).** one `sub-review` (read-only, one round) attacks `plan.md`",
+            EXTRAS,
+            "**plan critic (high tier or when i ask).** one `sub-review` (read-only, one round) attacks `plan.md`",
         )
 
     def test_3_critic_returns_findings_and_writes_no_report(self):
         self.assert_in(
-            PLAN_EXTRAS,
+            EXTRAS,
             "it returns its findings as its message and skips the report step (step 5)",
             "nothing is written at the review report path the merge gate reads",
         )
 
     def test_4_fixes_stay_inside_contract_and_criteria(self):
         self.assert_in(
-            PLAN_EXTRAS,
+            EXTRAS,
             "inside the contract and `criteria.md`; a fix that would change either is unresolved and goes to gate 1",
         )
 
     def test_4b_orchestrator_always_saves_critic_findings(self):
         self.assert_in(
-            PLAN_EXTRAS,
+            EXTRAS,
             "the orchestrator always saves that text to `<dev root>/handoffs/<ticket>/plan-critic.md`",
             "the critic stays read-only and writes no file",
         )
-        self.assertNotIn("if you want to keep it", flat(PLAN_EXTRAS))
+        self.assertNotIn("if you want to keep it", flat(EXTRAS))
         self.assertNotIn("if you want to keep it", flat(TICKET_FLOW))
 
     def test_5_sub_review_step_5_is_conditional_on_the_brief(self):

@@ -450,7 +450,7 @@ class SelfCheck(Base):
 
 class TicketFlowGate(unittest.TestCase):
     def test_gate_1_writes_the_scope_with_the_helper_and_stops_on_a_missing_path(self):
-        with open(os.path.join(ROOT, "core", "skills", "ticket-flow", "full-ops.md")) as f:
+        with open(os.path.join(ROOT, "core", "skills", "ticket-flow", "extras.md")) as f:
             text = f.read()
         with open(os.path.join(ROOT, "core", "skills", "ticket-flow", "post-pr.md")) as f:
             post_pr = f.read()

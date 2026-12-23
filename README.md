@@ -49,7 +49,7 @@ Eight layers of a harness, with an honest status. `done` means the evidence exis
 | Workflow / agents | Ticket to merge, one writer, two human gates | done | [`core/skills/ticket-flow/SKILL.md`](core/skills/ticket-flow/SKILL.md) |
 | Review | Independent reviewer, round cap, review history | done | [`core/agents/sub-review.md`](core/agents/sub-review.md) |
 | Verification | One test per criterion, CI | partial | [`core/agents/sub-review.md`](core/agents/sub-review.md) |
-| Observability | Ask rates, tokens and time per ticket, weekly view | partial | [`core/scripts/metrics.py`](core/scripts/metrics.py) |
+| Observability | Ask rates, review rounds, token use per session, weekly view | partial | [`core/scripts/metrics.py`](core/scripts/metrics.py) |
 | Knowledge | Handoffs, per-repo `AGENTS.md`, mistakes become rules | done | [`core/skills/session-handoff/SKILL.md`](core/skills/session-handoff/SKILL.md) |
 | Recovery | Backup of the setup; install backs up what it replaces | partial | [`backup.sh`](backup.sh) |
 

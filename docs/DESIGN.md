@@ -15,7 +15,7 @@ Six choices that shape ai-setup, and what each one costs.
 - **Cost:** in OpenCode there is no OS wall by default, only rules and the guard; `install.py --opencode-sandbox` opts in to an `srt` wall built from the same policy (settings still to verify against srt). The README table says so.
 
 ## 3. One writer per ticket
-**Decision:** `flow-ticket` plans on the strong model. A single `sub-builder` writes, inside its own git worktree and an allowlist. Review, tests and checks are read-only and run in parallel.
+**Decision:** `flow-ticket` plans and delegates. A single `sub-builder` writes, inside its own git worktree and an allowlist. Review, tests and checks are read-only and run in parallel.
 
 - **Why:** no two agents edit the same files, and the agent that wrote the code never grades it.
 - **Cost:** writing is sequential. Claude Code cannot limit paths per subagent, so the allowlist is enforced by the prompt there and by config in OpenCode.
