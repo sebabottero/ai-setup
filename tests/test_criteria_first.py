@@ -37,10 +37,9 @@ class CriteriaFirst(unittest.TestCase):
     def test_3_criterion_without_a_test_sub_review_lists_it_as_not_covered(self):
         self.assert_all(SUB_REVIEW, "criteria.md", "without a test", '"not covered"')
 
-    def test_4_low_risk_change_ticket_flow_proposes_lite_and_still_writes_review_report(self):
+    def test_4_a_small_change_uses_the_short_criteria_and_still_writes_a_review_report(self):
         self.assert_all(
-            TICKET_FLOW, "lite", "risk tiers", "low tier", "one-line ok",
-            "lite skips:", "one independent review", "sub-review", "review_report.py",
+            TICKET_FLOW, "short form, goal + 1-3 criteria", "one independent review", "sub-review", "review_report.py",
             "<dev root>/reviews/<repo>/<branch>.md",
         )
 
@@ -50,11 +49,8 @@ class CriteriaFirst(unittest.TestCase):
             "## criteria", "given/when/then", "3-7", "## done",
         )
 
-    def test_6_lite_keeps_scope_contract_and_criteria_md_wins_over_plan(self):
-        self.assert_all(
-            TICKET_FLOW, "allowlist and out of scope in one line", "`criteria.md` wins",
-            "anything else is full", "short form, goal + 1-3 criteria",
-        )
+    def test_6_the_scope_contract_stays_and_criteria_md_wins_over_plan(self):
+        self.assert_all(TICKET_FLOW, "**scope contract**", "(a) allowlist", "`criteria.md` wins")
 
     def test_7_grillme_has_short_form_with_allowlist_and_scope_contract_stops_without_criteria(self):
         self.assert_all(GRILLME, "short form", "1-3 criteria", "allowlist")

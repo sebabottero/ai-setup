@@ -1,5 +1,5 @@
-"""ticket-flow lite mode and the slimmed flow: one gate before the build, a checklist, lite only on request (or a
-proposed low tier), and the quality floor both modes keep. Wording checks only: prompt text cannot be behaviour-tested."""
+"""ticket-flow is one flow: one gate before the build, a checklist, extras added by risk and named in the Gate 1
+message, and a quality floor that is never skipped. Wording checks only: prompt text cannot be behaviour-tested."""
 import os, re, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -23,30 +23,92 @@ def section(text, start):
     return text[m.start():m.end() + nxt.start()] if nxt else text[m.start():]
 
 
-class Lite(unittest.TestCase):
+SKILL_DIR = os.path.dirname(TICKET_FLOW)
+
+
+def skill_files():
+    """Every markdown file of the skill, flattened, by name."""
+    out = {}
+    for name in sorted(os.listdir(SKILL_DIR)):
+        with open(os.path.join(SKILL_DIR, name), encoding="utf-8") as f:
+            out[name] = flat(f.read())
+    return out
+
+
+class OneFlow(unittest.TestCase):
+    """Criterion 1: given any ticket there is one flow; `ticket-flow lite <ticket>` is accepted and changes nothing."""
+
     def setUp(self):
         self.text = read()
-        self.modes = flat(section(self.text, "## Modes"))
 
-    def test_lite_runs_only_on_request_or_a_confirmed_low_tier(self):
-        for needle in ("`lite` runs only when i ask for it (`ticket-flow lite <ticket>`)", "low tier", "propose lite",
-                       "wait for my one-line ok", "anything else is full"):
-            self.assertIn(needle, self.modes)
+    def test_lite_is_accepted_and_changes_nothing(self):
+        self.assertIn("`ticket-flow lite <ticket>` is still accepted and changes nothing", flat(self.text))
 
-    def test_lite_skips_the_heavy_parts(self):
-        for needle in ("lite skips:", "the tracker", "the plan critic", "`plan.md`", "`run.json`", "the model switch"):
-            self.assertIn(needle, self.modes)
+    def test_there_are_no_modes(self):
+        self.assertNotIn("## Modes", self.text)
+        for name, text in skill_files().items():
+            for gone in ("| lite |", "full only", "full mode", "(lite", "lite:", "lite skips", "switches to full"):
+                self.assertNotIn(gone, text, f"{name} still has a mode: {gone}")
 
-    def test_lite_keeps_the_quality_floor(self):
-        for needle in ("never skipped in either mode", "written criteria before code", "the allowlist", "one writer",
-                       "test first", "real checks", "one independent review", "the 2-round cap", "my ok before anything external"):
-            self.assertIn(needle, self.modes)
+    def test_the_callers_have_no_modes(self):
+        for rel in (("core", "agents", "flow-ticket.md"), ("core", "skills", "grillme", "SKILL.md")):
+            with open(os.path.join(ROOT, *rel), encoding="utf-8") as f:
+                self.assertNotRegex(f.read().lower(), r"\blite\b", rel[-2])
 
-    def test_a_lite_ticket_on_protected_paths_switches_to_full(self):
-        self.assertIn("a lite ticket whose allowlist touches `protected_paths` switches to full", self.modes)
+    def test_the_quality_floor_is_never_skipped(self):
+        flow = flat(section(self.text, "## One flow"))
+        for needle in ("never skipped", "written criteria before code", "the allowlist", "one writer", "test first",
+                       "real checks", "one independent review", "the 2-round cap", "my ok before anything external"):
+            self.assertIn(needle, flow)
 
-    def test_lite_bug_still_shows_a_failing_test_first(self):
-        self.assertIn("lite: the writer writes that test and shows it failing first", flat(section(self.text, "## 2 · Build")))
+    def test_protected_paths_in_the_allowlist_get_scoped_approvals(self):
+        gate = flat(section(self.text, "## ⛔ GATE 1"))
+        self.assertIn("`protected_paths`", gate)
+        self.assertIn("scoped approvals", gate)
+
+    def test_the_writer_writes_one_test_per_criterion_and_sub_tester_is_high_risk_only(self):
+        build = flat(section(self.text, "## 2 · Build"))
+        for needle in ("the writer writes one test per criterion, in every ticket", "shows it failing first",
+                       "high risk only: `sub-tester` adds", "\"not covered\""):
+            self.assertIn(needle, build)
+
+
+class Extras(unittest.TestCase):
+    """Criterion 2: given a risk, the plan message says in one line which extras are on and why."""
+
+    def setUp(self):
+        self.gate = flat(section(read(), "## ⛔ GATE 1"))
+
+    def test_gate_1_carries_one_extras_line(self):
+        self.assertIn("`extras: security review (touches deploy) · plan critic: no · tracker: proj-123 · split: no", self.gate)
+        for needle in ("one line", "which are on and why"):
+            self.assertIn(needle, self.gate)
+
+    def test_every_extra_says_when_it_is_on(self):
+        for needle in ("**tracker**", "**`/security-review`**", "**plan critic**", "**split**",
+                       "**re-review**: only if the code changed", "**`sub-tester`**: high risk only"):
+            self.assertIn(needle, self.gate)
+
+
+class Removed(unittest.TestCase):
+    """Criterion 3: no run.json, model switch, round-counting script call, OpenCode/Codex checklist or PR comment."""
+
+    def test_none_of_them_is_left_in_the_skill(self):
+        for name, text in skill_files().items():
+            for gone in ("run_json", "run.json", "run record", "model switch", "/model", "launch-handoff",
+                         "review_report.py rounds", "stop=yes", "checklist (no /security-review)", "gh pr comment",
+                         "pr comment"):
+                self.assertNotIn(gone, text, f"{name} still has: {gone}")
+
+    def test_security_md_has_no_checklist(self):
+        text = skill_files()["security.md"]
+        self.assertNotIn("## checklist", text)
+        self.assertNotIn("add the checklist", text)
+
+    def test_the_review_report_header_and_log_calls_stay(self):
+        stage = flat(section(read(), "## 3 · Verify"))
+        self.assertIn("review_report.py log --dir <worktree> --stage 3", stage)
+        self.assertIn("(`header` keeps earlier rounds", stage)
 
 
 class Flow(unittest.TestCase):
@@ -77,40 +139,38 @@ class Flow(unittest.TestCase):
                        "ask me to paste the ticket", "never invent context"):
             self.assertIn(needle, rules)
 
-    def test_stage_3b_commits_and_only_lite_on_claude_code_pushes(self):
+    def test_stage_3b_commits_and_pushes_only_where_push_allow_covers_it(self):
         stage = flat(section(self.text, "## 3b"))
-        self.assertIn("| stage 3b | commit + push `ai/<ticket>` + ci | local commit |", flat(self.text))
-        for needle in ("commit on the ticket branch", "`push_allow`", "claude code only",
-                       "otherwise (opencode, or no `push_allow`) stop after the commit, like full",
+        for needle in ("commit on the ticket branch", "`push_allow`", "claude code only", "push `ai/<ticket>`", "wait for ci",
+                       "otherwise (opencode, or no `push_allow`) stop after the commit",
                        "red ci = a stage 3 round, in a new commit (never amend a pushed one)",
                        "push every later fix commit the same way (no force)", "check its ci again before the pr"):
             self.assertIn(needle, stage)
 
+    def test_open_blocking_findings_or_red_checks_are_committed_but_not_pushed(self):
+        stage = flat(section(self.text, "## 3b"))
+        rule = "open `blocking`/`major` findings or red local checks: commit, do not push; ask at gate 2"
+        self.assertIn(rule, stage)
+        self.assertLess(stage.index(rule), stage.index("push `ai/<ticket>`"), "the stop must come before the push")
+
     def test_the_skill_stays_short(self):
         words = len(self.text.split())
-        self.assertLess(words, 2250, f"ticket-flow/SKILL.md grew to {words} words; keep the slimmed flow short")
+        self.assertLess(words, 1200, f"ticket-flow/SKILL.md grew to {words} words; keep the slimmed flow short")
 
     def test_the_support_files_exist_and_say_when_to_read_them(self):
-        for name in ("post-pr.md", "plan-extras.md", "full-ops.md"):
-            with open(os.path.join(os.path.dirname(TICKET_FLOW), name), encoding="utf-8") as f:
+        for name in ("post-pr.md", "extras.md"):
+            with open(os.path.join(SKILL_DIR, name), encoding="utf-8") as f:
                 self.assertTrue(f.readline().startswith("Read when"), f"{name} must open with a 'Read when' line")
+        for old in ("full-ops.md", "plan-extras.md"):
+            self.assertFalse(os.path.exists(os.path.join(SKILL_DIR, old)), f"{old} was merged into extras.md")
 
-    def test_skill_points_to_the_support_files_and_names_the_pr_call(self):
-        text = self.text
-        for needle in ("`post-pr.md`", "`plan-extras.md`", "`full-ops.md`", "--pr N"):
-            self.assertIn(needle, text)
-
-    def test_run_json_calls_outside_full_ops_carry_the_full_prefix(self):
-        # run_json.py is not on PATH: a bare `run_json.py update` fails when full-ops.md is not read.
-        prefix = "python3 -I {{AI_SETUP}}/core/guard/run_json.py update <ticket>"
-        for name, flag in (("SKILL.md", "--pr N"), ("post-pr.md", "--end")):
-            with open(os.path.join(os.path.dirname(TICKET_FLOW), name), encoding="utf-8") as f:
-                text = f.read()
-            self.assertIn(f"{prefix} {flag}", text, f"{name} must carry the full run_json.py call with {flag}")
+    def test_skill_points_to_the_support_files(self):
+        for needle in ("`post-pr.md`", "`extras.md`", "`security.md`"):
+            self.assertIn(needle, self.text)
 
     def test_stage_4_pointer_covers_the_same_tree_case(self):
         stage = flat(section(self.text, "## 4 · Post-PR"))
-        for needle in ("always at the end of every ticket, same tree included", "`scope.py clear`", "`--end`"):
+        for needle in ("always at the end of every ticket, same tree included", "`scope.py clear`"):
             self.assertIn(needle, stage)
 
 

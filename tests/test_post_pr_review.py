@@ -26,7 +26,7 @@ class PostPrReview(unittest.TestCase):
             "4 · post-pr re-review (only when needed)", "git rev-parse head^{tree}", "`tree:` line of `<dev root>/reviews/<repo>/<branch>.md`",
             "**same tree** (nothing changed after the stage 3 review, with a report that has a `tree:` line) and not high tier: no re-review; the stage 3 report stands",
         "a missing report, or one with no `tree:` line (the degraded route), counts as a different tree",
-            "**different tree (either mode), or high tier:**",
+            "**different tree, or high tier:**",
         )
 
     def test_0b_the_stage_3_report_already_satisfies_the_merge_gate_when_the_tree_matches(self):
@@ -47,15 +47,11 @@ class PostPrReview(unittest.TestCase):
             path=POST_PR,
         )
 
-    def test_3_ok_at_gate_2_to_post_comment_nits_do_not_block(self):
-        self.assert_all(
-            "ok at a follow-up gate 2 message to post the result as a pr comment", "`gh pr comment`", "only after my ok",
-            "nits go in that comment and do not block",
-            path=POST_PR,
-        )
+    def test_3_the_result_goes_to_me_nits_do_not_block(self):
+        self.assert_all("report the result to me", "nits do not block", path=POST_PR)
 
     def test_5_stage_3_reviews_against_criteria_and_plan(self):
-        self.assert_all("`sub-review` on the diff against `criteria.md` and, in full, `plan.md`")
+        self.assert_all("`sub-review` on the diff against `criteria.md` and `plan.md` when written")
 
     def test_6_brief_carries_only_commit_criteria_path_and_report_path(self):
         self.assert_all(

@@ -30,7 +30,6 @@ class SkillStage3(unittest.TestCase):
     def setUp(self):
         self.text = read("SKILL.md")
         self.stage = flat(section(self.text, "## 3 · Verify"))
-        self.modes = flat(section(self.text, "## Modes"))
 
     def test_trigger_is_high_tier_or_a_sensitive_path(self):
         for needle in ("**security review** (read-only; sensitive paths and details: `security.md`)",
@@ -47,12 +46,13 @@ class SkillStage3(unittest.TestCase):
         self.assertIn("security review: ran (trigger: path|judgment|tier) · findings: <counts per severity>", self.stage)
         self.assertIn("security review: skipped (no sensitive path)", self.stage)
 
-    def test_tool_and_checklist_fallback(self):
+    def test_tool_without_the_skill_says_so_in_the_receipt(self):
         self.assertIn("/security-review", self.stage)
-        self.assertIn("else a checklist, receipt: `checklist (no /security-review)`", self.stage)
+        self.assertIn("security review: not run (no /security-review)", self.stage)
 
-    def test_a_lite_ticket_on_a_sensitive_path_switches_to_full(self):
-        self.assertIn("so does one whose diff or allowlist touches a sensitive path (`security.md`)", self.modes)
+    def test_a_sensitive_path_turns_the_security_review_on_at_gate_1(self):
+        gate = flat(section(self.text, "## ⛔ GATE 1"))
+        self.assertIn("high risk, or the allowlist or diff touches a sensitive path (`security.md`)", gate)
 
     def test_stage_4_has_the_rerun_rule(self):
         self.assertIn("security review: re-run only if the fix diff touches a sensitive path or an earlier `security:` row was blocking/major.",
@@ -78,8 +78,8 @@ class SecurityMd(unittest.TestCase):
         self.assertIn("git add -n", self.text)
         self.assertIn("index only: no content staged, no commit", self.text)
 
-    def test_checklist_goes_in_the_receipt_with_an_example(self):
-        self.assertIn("security review: ran (trigger: path) · checklist (no /security-review) · findings: minor=1", self.text)
+    def test_a_missing_security_review_is_visible_in_the_receipt(self):
+        self.assertIn("security review: not run (no /security-review)", self.text)
 
     def test_findings_are_security_rows_in_the_same_table(self):
         for needle in ("only `sub-review` writes", "same issues table", "no new column", "`file:line`",
@@ -99,12 +99,6 @@ class SecurityMd(unittest.TestCase):
         for needle in ("round 2", "stage 4", "fix diff touches a sensitive path",
                        "a `blocking` or `major` row whose `problem` starts with `security:`"):
             self.assertIn(needle, self.text)
-
-    def test_checklist_is_at_most_5_lines(self):
-        m = re.search(r"^## Checklist.*?\n(.*?)(?=^## |\Z)", self.raw, re.M | re.S)
-        self.assertIsNotNone(m, "security.md has no ## Checklist section")
-        items = [l for l in m.group(1).splitlines() if re.match(r"\s*(\d+\.|-) ", l)]
-        self.assertTrue(1 <= len(items) <= 5, f"checklist has {len(items)} lines")
 
 
 SIX_COLUMNS = "| severity | triage | reason | file:line | problem | fix |"
@@ -153,13 +147,12 @@ class SecurityRowsAreCountedUnchanged(unittest.TestCase):
         self.assertEqual(self._stage_rounds([(1, "minor=1"), (2, "minor=2")]), "stage=3 rounds=2 open=0 stop=no")
 
 
-class LiteAndRerun(unittest.TestCase):
+class Rerun(unittest.TestCase):
     def setUp(self):
         self.text = flat(read("security.md"))
 
-    def test_lite_skips_it_when_nothing_sensitive_is_touched(self):
-        self.assertIn("lite: a diff or allowlist that touches a sensitive path switches the ticket to full; otherwise lite skips it",
-                      self.text)
+    def test_skipped_only_when_no_trigger_matches(self):
+        self.assertIn("otherwise skip it", self.text)
 
     def test_rerun_is_conditional_not_unconditional(self):
         self.assertIn("run it again only if", self.text)

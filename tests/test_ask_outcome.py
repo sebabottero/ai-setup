@@ -1,5 +1,5 @@
 """Criterion 4: how a guard ask ended is recorded in actions.log (approved / declined; unknown for OpenCode).
-Criterion 5: core/guard/run_json.py keeps handoffs/<ticket>/run.json, and ticket-flow calls it (wording check)."""
+Criterion 5: core/guard/run_json.py keeps handoffs/<ticket>/run.json."""
 import json, os, re, subprocess, sys, tempfile, unittest, unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -182,12 +182,6 @@ class RunJson(unittest.TestCase):
         self.assertNotEqual(out.returncode, 0)
         self.assertFalse(os.path.exists(self.path))
 
-    def test_ticket_flow_writes_it_at_gate_1_the_pr_and_the_end(self):
-        with open(os.path.join(ROOT, "core", "skills", "ticket-flow", "full-ops.md"), encoding="utf-8") as f:
-            text = re.sub(r"\s+", " ", f.read())
-        for needle in ("core/guard/run_json.py update", "handoffs/<ticket>/run.json", "at Gate 1 after my OK",
-                       "Review rounds live in `reviews.log`", "--pr N", "--end", "nothing resumes from it"):
-            self.assertIn(needle, text)
 
 
 if __name__ == "__main__":
