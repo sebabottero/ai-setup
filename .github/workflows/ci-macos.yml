@@ -15,7 +15,6 @@ jobs:
     # requests: a check that never starts would leave them red. To test a branch: gh workflow run ci-macos.yml --ref <branch>
     runs-on: macos-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

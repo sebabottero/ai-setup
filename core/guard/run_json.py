@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run record of a ticket: <dev root>/handoffs/<ticket>/run.json. ticket-flow writes it at Gate 1, after a model switch, at the PR and at the end.
+"""Run record of a ticket: <dev root>/handoffs/<ticket>/run.json. Run it by hand: ticket-flow does not call it.
 A light journal for reading afterwards; nothing resumes from it.
 
   python3 -I run_json.py update <ticket> [--dev-root DIR] [--session ID|auto] [--branch B] [--pr N] [--report PATH]

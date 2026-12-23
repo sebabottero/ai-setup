@@ -249,7 +249,7 @@ def ticket_report(slug, dev_root=None, projects=None):
     u = run_usage(run, projects)
     lines = [f"Ticket {slug} (branch {run.get('branch') or '?'}, {run.get('start') or '?'} to {run.get('end') or 'open'})"]
     if not u["sessions_listed"]:
-        lines.append("  no session ids in run.json, so tokens, turns and time are unknown (ticket-flow records them with --session auto)")
+        lines.append("  no session ids in run.json, so tokens, turns and time are unknown (run_json.py update <ticket> --session auto records them)")
         return lines
     lines.append(f"  sessions: {u['sessions_found']} of {u['sessions_listed']} with a transcript")
     if u["missing"]:

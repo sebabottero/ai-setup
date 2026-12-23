@@ -21,7 +21,7 @@ Never skipped: written criteria before code, the allowlist, one writer, test fir
 - Only reads run in parallel. **One writer** per ticket (or split it), in one worktree: yours if linked, else `git worktree add <dev root>/worktrees/<repo>/<ticket> -b ai/<ticket> <base>`.
 - No intermediate commits: none before 3b, then only fixes.
 - **Missing capability:** with no subagents, do the reading or the review yourself and write "no subagent: <stage>" in the receipt; with no tracker connector, ask me to paste the ticket. Never invent context.
-- **Ask** only on a new permission, scope change, unclear behaviour or external effect.
+- **Stop and ask** only on a new permission, scope change, unclear behaviour or external effect.
 
 ## 0 · Understand
 Read `<dev root>/ai-notes/<repo>.md`, repo rules and any tracked ticket with comments. Explore if needed.
@@ -65,7 +65,7 @@ After my OK, allowlisted `protected_paths` need scoped approvals (`extras.md`) f
 ## 3 · Verify ‖ Review
 - `leaf-verify`.
 - **Security review** (read-only; sensitive paths and details: `security.md`): when tier is High or `git diff --name-only` hits a sensitive path. No hit: judge the diff; in doubt, run it. Turn 1: `leaf-verify` ‖ security review; turn 2: `sub-review` with findings (no review: `sub-review` runs in turn 1). Use `/security-review`; without it, receipt: `security review: not run (no /security-review)`. Otherwise `security review: ran (trigger: path|judgment|tier) · findings: <counts per severity>` or `security review: skipped (no sensitive path)`.
-- `sub-review` on the diff against `criteria.md` and `plan.md` when written (plus `pr-review-ticket` for a ticket). Report: `python3 -I {{AI_SETUP}}/core/guard/review_report.py` to `<dev root>/reviews/<repo>/<branch>.md` (`header` keeps earlier rounds); brief it the allowlist (no `plan.md`) and `review_report.py log --dir <worktree> --stage 3`. If the commit has the same tree, the merge gate already takes it as fresh.
+- `sub-review` on the diff against `criteria.md` and `plan.md` when written (plus `pr-review-ticket` for a ticket). Report: `python3 -I {{AI_SETUP}}/core/guard/review_report.py` to `<dev root>/reviews/<repo>/<branch>.md` (`header` keeps earlier rounds); brief it the allowlist (if no `plan.md`) and `review_report.py log --dir <worktree> --stage 3`. If the commit has the same tree, the merge gate already takes it as fresh.
 - Failures go to the writer. **At most 2 rounds per stage, counted separately.** If the branch still has `blocking` or `major` findings after 2 review rounds, do not start round 3; ask me at the next gate, showing them.
 
 ## 3b · Commit, push and CI
