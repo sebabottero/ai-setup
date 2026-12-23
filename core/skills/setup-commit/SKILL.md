@@ -26,4 +26,4 @@ description: Close a change in a repo safely - list what this session touched, u
       ```
       ! rm -rf {{DEV}}/_scratch/<topic>
       ```
-   4. Add one line to the receipt: `Cleanup: deleted <paths> · pending your ! <paths> · none`. If there is nothing, only `Cleanup: none`.
+   4. Add one line to the receipt only when there is something to report: `Cleanup: deleted <paths> · pending your ! <paths>`. Nothing deleted or pending: no line.
