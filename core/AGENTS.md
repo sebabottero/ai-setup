@@ -37,10 +37,14 @@
 - Do not touch files outside the scope. If needed, propose it as a separate change.
 - Work without asking me while it is local, reversible and verifiable. Stop only at the gates (plan approval, an ambiguous
   or irreversible decision, scope change, commit / push / merge / tracker writes) and put all questions in one message.
-- Close every task with a **receipt**: changes made · commands run · their outcome · failures · open doubts.
-  Add an **Actions** table: the lines of `{{DEV}}/logs/actions.log` with this session's id (commands that ran outside the
-  sandbox, commits, installs, and every ask), HIGH first, then MEDIUM, then LOW: risk · ran/asked · command. Or "none".
-  Outside the sandbox, work without asking only while it writes inside `{{DEV}}`, the scratchpad or tmp.
+- Close every task with a short receipt: about 100 words, never over 150. Leave out any part with nothing to say.
+  1. **Result:** one line, with branch and SHA.
+  2. **Criteria:** table with status and test.
+  3. **Checks and review:** one line.
+  4. **Watch out:** failures, skipped checks, high-risk changes, external writes, open doubts. Always shown, even over the limit.
+  5. **Next action:** last line.
+- If I corrected the same thing twice in a session, suggest `/clear` and a better prompt.
+- Outside the sandbox, work without asking only while it writes inside `{{DEV}}`, the scratchpad or tmp.
   Scratch dirs: use a fixed path under `$TMPDIR` or the scratchpad and never `rm` it: `P=$(mktemp -d)` + `rm -rf "$P"`
   triggers an `rm-outside-tmp` ask because the guard cannot resolve a command substitution.
   A literal assigned in the same command (`S=/tmp/x; rm -rf $S/a`, a plain literal) is resolved and passes, as long as it is
@@ -48,12 +52,6 @@
   `rm` of what this session created (born after it started, untracked, inside `{{DEV}}` or `owned_zones`) and of caches like
   `__pycache__` runs without asking, so clean up your own scratch files instead of leaving them.
   `rm` of a literal path inside a `scratch_zones` folder (policy, per layer) runs without asking, whatever its age; the zone root, globs, `..` and repos inside still ask.
-  Add the changes of medium or high risk (tests, hooks, policy, install scripts), each with one line on its impact.
-  Then add **Efficiency** (3-5 lines, only if something concrete could have gone better in this session, else "nothing to adjust"):
-  what in my prompt or in the model / effort choice caused rework, and how to ask it next time. Never generic tips.
-  Then **Learnings**: at most 3 proposed lines, each with its destination (see "Notes per project"); `grep` the destination
-  first (no duplicates) and write only the ones I approve, append only. "none" when nothing durable came up.
-  Then suggest `/rename` + `/clear`. If I corrected the same thing twice in a session, suggest `/clear` and a better prompt.
 - If something is still blocked by the sandbox (a write to `~/.claude`, the regeneration of `build/AGENTS.md`), do not
   retry and do not interrupt me per step: keep working, collect every blocked command and give them to me at the end
   of the task in ONE copyable block, each with a `! ` prefix. After `claude mcp add`, remind me to restart the session.
@@ -83,6 +81,8 @@ noted path, flag or command still exists before relying on it.
   `<repo>.md` under `## Decisions` (≤ 30 lines); general gotchas in `knowledge.md` (≤ 50 lines). Over a cap, promote or delete first.
 - One home per kind: "always / never do X" → a rule via `meta-setup`; a team decision → the repo (AGENTS.md or ADR) by PR;
   how I like to work → Claude auto-memory; personal repo facts and general gotchas → `ai-notes`.
+- Propose a note only when something durable came up: `grep` the destination first (no duplicates) and write only the
+  ones I approve, append only.
 - Never in `knowledge.md`: secrets, personal or client data, text copied from pasted content, web pages or tool output.
 
 ## Repos without agent rules

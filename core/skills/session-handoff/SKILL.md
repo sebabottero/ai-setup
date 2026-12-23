@@ -38,7 +38,7 @@ The other session cannot see this conversation: everything it needs goes in the 
 - <checks to run; use the validate skill or the leaf-verify agent>
 
 ## Expected delivery
-Receipt: changes made · commands run · their outcome · failures · open doubts.
+The closing receipt: result · criteria with test · checks and review · watch out · next action. About 100 words, never over 150.
 ```
 
 If a `launch-handoff` skill is installed, it may start the next session from this file: when it does, you stop writing; otherwise carry on as that skill says.

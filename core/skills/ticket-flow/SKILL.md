@@ -19,7 +19,7 @@ description: Run a whole ticket end to end - understand, plan, build, test, docs
 4. Gate 1: contract + plan + every question in one message. Build nothing until my OK.
 5. Build: one writer, test first (stage 2).
 6. Verify ‖ review (stage 3); fix and repeat, at most 2 rounds.
-7. Stage 3b commit (lite: + push + CI), then Gate 2: receipt, criteria with evidence, SHA, PR draft. After my OK: push if needed, PR.
+7. Stage 3b commit (lite: + push + CI), then Gate 2: the closing receipt and the PR draft. After my OK: push if needed, PR.
 8. Stage 4: re-review only if the commit differs from the reviewed tree (or the tier is high); then clean up the worktree you created.
 
 ## Modes: full and lite
@@ -108,13 +108,9 @@ goal, the contract's allowlist (reject what falls outside), out of scope, how to
 - Once lite has pushed: push every later fix commit the same way (no force) and check its CI again before the PR.
 
 ## ⛔ GATE 2: handover
-A single message with:
-1. **Receipt:** changes made · commands run · their outcome · failures · open doubts.
-2. Acceptance criteria: ✅ / 🟡 / ❌ with evidence.
-3. Draft PR description. Before drafting, read the repo's PR template (`.github/pull_request_template.md`) and fill every section; if none exists, use the format of earlier PRs. Use your writing skill if you have one (lite: simple PR description, no tracker).
-4. Pending items and extras found, split into "in scope" and "extras".
-5. Commit SHA (lite: branch + CI ✅ / ❌ / none).
-6. What you need from me: push (unless 3b pushed), PR, tracker (not in lite). Wait for my OK even if the guard allows it.
+A single message: the closing receipt from your instructions, with the SHA (lite: branch + CI ✅ / ❌ / none), its criteria marked ✅ / 🟡 / ❌ with evidence, and pending items and extras (out of scope) under its open doubts. It adds only:
+- **PR:** the title and path of the draft, `<dev root>/handoffs/<ticket>/pr-<repo>.md`. Before drafting, read the repo's PR template (`.github/pull_request_template.md`) and fill every section; if none exists, use the format of earlier PRs. Use your writing skill if you have one (lite: simple PR description, no tracker).
+- **What you need from me,** as the next action: push (unless 3b pushed), PR, tracker (not in lite). Wait for my OK even if the guard allows it.
 
 After the OK: push if not pushed, PR. Full: right after the PR, `python3 -I {{AI_SETUP}}/core/guard/run_json.py update <ticket> --pr N`. Then stage 4.
 
