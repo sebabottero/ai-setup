@@ -9,7 +9,7 @@ A regex over shell text is a seatbelt, not a wall: obfuscated commands (base64, 
 script) get through. The OS sandbox (Claude: core/policy.json "sandbox") is the wall; this adds the asks the
 sandbox cannot express, like "commit needs my OK".
 """
-import datetime, fnmatch, json, os, re, shlex, stat, subprocess, sys, time
+import ast, builtins, datetime, fnmatch, json, os, re, shlex, stat, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 POLICY = os.path.join(ROOT, "build", "policy.json")  # composed by install.py from the installed layers
@@ -464,8 +464,24 @@ def run_script_ok(path):
     return os.path.basename(path) not in SETUP_SCRIPTS and "/build/" not in "/" + path.lstrip("./")
 
 
+def protected_patterns(policy):
+    home = os.path.expanduser("~")
+    return [p.replace("{{AI_SETUP}}", ROOT).replace("~", home, 1) for p in policy.get("protected_paths", [])]
+
+
 def protected(command, policy, cwd=None):
-    """A protected path (the setup's own rules) that the command looks like it writes to."""
+    """A protected path (the setup's own rules) that the command writes to: the live installer, or what the word scan finds
+    unless the whole line is understood and none of its targets is one."""
+    cwd = cwd or os.getcwd()
+    script = live_installer(command, policy, cwd)
+    if script:
+        return script
+    word = scan_protected(command, policy, cwd)
+    return None if word is None or writes_elsewhere(command, policy, cwd) else word
+
+
+def scan_protected(command, policy, cwd):
+    """A protected path anywhere in a command that looks like it writes: the two are not linked, so it can be a false alarm."""
     if read_only(command, policy):  # cat / grep / git diff / sed -n Np: the words rm, cp, tee in their text are not writes
         return None
     plain = NO_OUTPUT.sub("", command)
@@ -476,9 +492,7 @@ def protected(command, policy, cwd=None):
             return None
     elif not WRITES.search(plain):
         return None
-    home = os.path.expanduser("~")
-    cwd = cwd or os.getcwd()
-    patterns = [p.replace("{{AI_SETUP}}", ROOT).replace("~", home, 1) for p in policy.get("protected_paths", [])]
+    patterns = protected_patterns(policy)
     in_setup = cwd == ROOT or cwd.startswith(ROOT + "/")
     # a relative path only counts inside ai-setup (cwd there, or the command names the folder): not any ./tests
     relative = ["*" + os.path.relpath(p, ROOT) for p in patterns if p.startswith(ROOT + "/")] \
@@ -487,10 +501,577 @@ def protected(command, policy, cwd=None):
         full = os.path.expanduser(word)
         if in_setup and not os.path.isabs(full):
             full = os.path.normpath(os.path.join(cwd, full))
-        for candidate in (full, full.rstrip("/") + "/x"):
+        # normalize() turned the home inside the word into ~, also in the middle of an aliased spelling
+        spellings = [full] + (_same_file_names(full.replace("~", os.path.expanduser("~")), patterns) if _aliased(full) else [])
+        for candidate in (c for name in spellings for c in (name, name.rstrip("/") + "/x")):
             if any(fnmatch.fnmatchcase(candidate, p) for p in patterns + relative):
                 return word
     return None
+
+
+ALIASED = ("/system/volumes/", "/.vol/", "/.nofollow/", "/.resolve/")  # macOS reaches the same files through these too
+
+
+def _aliased(path):
+    return path.startswith("/") and ("/" + path.lstrip("/")).lower().startswith(ALIASED)
+
+
+def _same_file_names(path, patterns):
+    """`path` spelled under ROOT or a protected file or folder, for each of itself and its ancestors that is that very one."""
+    anchors = {}
+    for pattern in [ROOT] + patterns:
+        parts = pattern.split("/")
+        literal = "/".join(parts[:next((n for n, part in enumerate(parts) if GLOB.search(part)), len(parts))])
+        try:
+            found = os.stat(literal)
+            anchors[found.st_dev, found.st_ino] = literal
+        except (OSError, ValueError):
+            pass
+    names, head, rest = [], os.path.realpath(path), ""
+    while head != os.path.dirname(head):
+        try:
+            found = os.stat(head)
+            anchor = anchors.get((found.st_dev, found.st_ino))
+            if anchor:
+                names.append(os.path.join(anchor, rest).rstrip("/"))
+        except (OSError, ValueError):
+            pass
+        head, rest = os.path.dirname(head), os.path.join(os.path.basename(head), rest).rstrip("/")
+    return names
+
+
+def reaches(path, patterns):
+    """True when the absolute path is a protected file or a folder that holds one, as written, with links resolved or by
+    file identity, ignoring letter case (macOS does). An aliased spelling is not understood, so it counts too."""
+    if _aliased(path):
+        return True
+    patterns = patterns + [os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p)) for p in patterns]
+    for form in (f.lower() for f in [os.path.normpath(path), os.path.realpath(path)] + _same_file_names(path, patterns)):
+        parts = form.rstrip("/").split("/")  # "/" holds everything
+        for pattern in (p.lower() for p in patterns):
+            if (fnmatch.fnmatchcase(form, pattern) or fnmatch.fnmatchcase(form + "/x", pattern)
+                    or len(parts) < len(pattern.split("/")) and all(map(fnmatch.fnmatchcase, parts, pattern.split("/")))):
+                return True
+    return False
+
+
+INSTALLERS = ("install.py", "install.sh")
+
+
+def _scripts_of(words):
+    """The script a simple command runs: the command itself, or what source, a shell or python is given. When an option
+    of a shell hides which argument that is, every argument left."""
+    name = os.path.basename(words[0]) if words else ""
+    rest = words[1:]
+    if name in ("source", "."):
+        return rest[:1]
+    if name in ("bash", "sh", "zsh"):
+        while rest and len(rest[0]) > 1 and rest[0][0] in "-+":
+            option = rest.pop(0)
+            if option == "--":
+                break
+            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", option):
+                return []  # the code is a string: its words are judged as commands of their own
+            if re.fullmatch(r"[-+][A-Za-z]*[oO]", option) and rest and "$" not in rest[0]:
+                rest = rest[1:]  # the value of the option
+            elif not re.fullmatch(r"[-+][A-Za-np-zNP-Z]+", option):
+                return rest  # a long option, or a value that may not be where it seems
+        return rest if rest and "$" in rest[0] and "/" not in rest[0] else rest[:1]  # a bare $VAR may be empty
+    if not re.fullmatch(r"python[\d.]*", name):
+        return words[:1]
+    while rest and len(rest[0]) > 1 and rest[0].startswith("-"):
+        bundled = re.fullmatch(r"-[^-cmWX]*([cmWX])(.*)", rest.pop(0))  # -Bm x, -BXdev: c, m, W and X take the rest or the next word
+        if bundled:
+            flag, value = bundled.groups()
+            value = value or (rest.pop(0) if rest else "")
+            if flag == "c":
+                return []
+            if flag == "m":
+                return [value + ".py"] if value else []
+    return rest[:1]
+
+
+def _dry_run(args):
+    """--dry-run is an argument of this command for sure: not a redirect target, a comment or behind a variable."""
+    for word in args:
+        if word == "--dry-run":
+            return True
+        if not NO_OUTPUT.fullmatch(word) and (word.startswith("#") or re.search(r"[$<>]", word)):
+            break
+    return False
+
+
+TEXT_COMMANDS = {"cat", "cd", "echo", "egrep", "fgrep", "grep", "head", "ls", "rg", "tail", "wc"}  # they run none of their arguments
+TEXT_GIT = {"commit", "diff", "log", "show", "status"}
+
+
+def _only_takes_text(command):
+    """True when the shell reads the line as _parse does and no command on it can run one of its arguments, so a split that
+    ignores quotes finds nothing that runs."""
+    commands = _parse(command)
+    if commands is None:  # a comment, a heredoc, a substitution, a backslash outside quotes...
+        return False
+    for _, words, redirects in commands:
+        raw = ["".join(t for _, t in w) for w in words]
+        if not raw or not (raw[0] in TEXT_COMMANDS or raw[0] == "git" and raw[1:2] and raw[1] in TEXT_GIT):
+            return False
+        if any(kind == "double" and "$(" in t for w in words + [w for _, w in redirects] for kind, t in w):
+            return False
+    return True
+
+
+def _substitution_end(text, start):
+    """Where the backtick or `$( )` that opens at `start` ends, or None when it does not."""
+    if text[start] == "`":
+        i = start + 1
+        while i < len(text) and text[i] != "`":
+            i += 2 if text[i] == "\\" else 1
+        return i + 1 if i < len(text) else None
+    i, depth, quote = start + 2, 1, None
+    while i < len(text) and depth:
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        else:
+            depth += (c == "(") - (c == ")")
+        i += 1
+    if depth:
+        return None
+    # the `)` of a case pattern or of a comment closes nothing: unsure, so the substitution runs to the last one
+    return text.rfind(")") + 1 if re.search(r"\bcase\b|#", text[start:i]) else i
+
+
+def _hide_substitutions(text, quotes, bodies):
+    """`text` with each substitution replaced by a variable, so a path built on one stays one word: `$(pwd)/x` -> `$__sub/x`.
+    What each one holds is added to `bodies`. `quotes`: leave what single quotes hold. A comment can mislead that reading,
+    so live_installer takes both."""
+    out, last, i, quote = [], 0, 0, None
+    while i < len(text):
+        c = text[i]
+        opens = quote != "'" and (c == "`" or text.startswith("$(", i))
+        end = _substitution_end(text, i) if opens else None
+        if end:
+            bodies.append(text[i + (1 if c == "`" else 2):end - 1])
+            out += [text[last:i], "$__sub"]
+            i = last = end
+            continue
+        if c == "\\" and quote != "'":
+            i += 1
+        elif c == quote:
+            quote = None
+        elif quotes and not quote and c in "'\"":
+            quote = c
+        i += 1
+    return "".join(out) + text[last:]
+
+
+def live_installer(command, policy, cwd):
+    """The live install.py / install.sh that the command runs without --dry-run (in that same simple command), or None.
+    Running it changes the live setup, so it asks inside the sandbox too. A relative script in a folder that cannot be
+    followed counts when the session or the command is about the setup."""
+    text, inner = split_code(command)  # without the heredoc bodies that are only text
+    patterns = protected_patterns(policy)
+    about_setup = cwd == ROOT or cwd.startswith(ROOT + "/") or os.path.basename(ROOT) in command
+
+    def clean(part):
+        # a syntax check runs nothing. Only a whole plain word goes with it: taking a quote would move where a string ends
+        part = re.sub(r"""(?<![\w./-])(?:bash|sh|zsh)[ \t]+-n[ \t]+(?![-+])[^\s;&|<>()`'"\\]+(?=[\s;&|<>)]|$)""", " ", part)
+        return expand_assigned(part)
+
+    parts, todo = [], [text, *inner]
+    for whole in todo:  # grows: what a substitution holds is judged on its own, however deep
+        bodies = []
+        aware, blind = _hide_substitutions(whole, True, bodies), _hide_substitutions(whole, False, [])  # blind: a copy only, what it finds does not run
+        todo += [body for body in dict.fromkeys(bodies) if body not in todo]
+        # the hidden copies are extra passes, never instead of the text: they can only add an ask
+        first = clean(whole)
+        # with its substitutions judged apart, a line that only takes text needs no guesses (no comment or case to misread)
+        parts.append((first, _only_takes_text(first) or not re.search(r"#|\bcase\b|\$['{]", whole) and _only_takes_text(clean(aware))))
+        parts += [(copy, _only_takes_text(copy)) for copy in map(clean, (aware, blind)) if copy != first]
+    for part, text_only in parts:
+        for seg, here in segments_in(part, cwd):
+            if text_only and not seg.real:
+                continue  # guessed from a quoted argument
+            words = seg.words or shell_words(str(seg))
+            for script in _scripts_of(words):
+                if os.path.basename(script).lower() not in INSTALLERS or _dry_run(words[1:]):
+                    continue
+                path = os.path.expanduser(normalize(script))
+                if "$" in path or here is None and not os.path.isabs(path):
+                    if about_setup:
+                        return script
+                elif reaches(os.path.join(here or "/", path), patterns):
+                    return script
+    return None
+
+
+# What writes_elsewhere understands of a shell line. Anything the tokens do not cover (a backslash, a backtick, `$(`,
+# parentheses, braces, a lone `&`, `>&file`) makes the whole line not understood.
+SHELL_TOKEN = re.compile(r"""(?P<space>[ \t]+)|(?P<op>&&|\|\||[;|\n])|(?P<redirect>[012]?>&[012](?![^\s;|&<>])|[012]?>>?|<)|"""
+                         r"""(?P<single>'[^']*')|(?P<double>"[^"`\\]*")|(?P<var>\$(?:\w+|\{\w+\}))|(?P<plain>[^\s'"`\\$&|;<>(){}]+)""")
+SHELL_VAR = re.compile(r"\$(?:(\w+)|\{(\w+)\})?")
+SED_SCRIPT = re.compile(r"""(?:\d+(?:,\d+)?)?(?:s([/|#,:])(?:\\.|(?!\1)[^\\\n])*\1(?:\\.|(?!\1)[^\\\n])*\1[gIip0-9]*|[dp])""")  # no w, no e
+CHMOD_MODE = re.compile(r"[0-7]{3,4}|[ugoa]*[-+=][rwxXst]*(?:,[ugoa]*[-+=][rwxXst]*)*")
+# a printf format that only copies text: zsh reads the argument of a numeric conversion as math, and that can run $( )
+PRINTF_TEXT = re.compile(r"(?:[^%\\*]|%%|%s|\\[nt])*")
+WRITER_FLAGS = {"cp": "-[afinprRv]+", "mv": "-[finv]+", "rm": "-[dfrRv]+", "tee": "-[ai]+", "touch": "-[acm]+", "mkdir": "-[pv]+"}
+
+
+def _parse(command):
+    """[[connector before, words, redirects]] of a plain command line, or None. A word is the list of its (kind, text) tokens."""
+    commands, pos, word, pending = [[None, [], []]], 0, None, None
+    while pos < len(command):
+        m = SHELL_TOKEN.match(command, pos)
+        if not m:
+            return None
+        pos, kind, text = m.end(), m.lastgroup, m.group()
+        current = commands[-1]
+        if kind in ("space", "op", "redirect"):
+            if kind == "redirect" and word and (text[0].isdigit() or all(t.isdigit() for _, t in word)):
+                return None  # which digits are the file descriptor is not certain
+            word = None
+            if kind == "space":
+                continue
+            if pending:
+                return None  # a redirect with no target
+            if kind == "redirect":
+                if "&" not in text:
+                    pending = text
+            elif current[1] or current[2]:
+                commands.append([text, [], []])
+            elif text != "\n":
+                return None
+            continue
+        if kind == "var" and not text.endswith("}") and command[pos:pos + 1] not in ("", " ", "\t", "\n", "/", ".", '"', "'", ";", "&", "|", "<", ">"):
+            return None  # zsh: $S[1] and $S:h change the value
+        if word is None:
+            if kind == "plain" and text[0] in "#!=^":
+                return None
+            word = []
+            if pending:
+                current[2].append((pending, word))
+                pending = None
+            else:
+                current[1].append(word)
+        word.append((kind, text))
+    return None if pending else [c for c in commands if c[1] or c[2]]
+
+
+def _expand(word, known):
+    """(value, unquoted glob, built on $TMPDIR) of a parsed word, or None when a variable in it is not known (only HOME,
+    TMPDIR and literals set earlier on the line are) or, unquoted, the shell may drop the word, split it or expand it."""
+    value, glob, tmp = "", False, False
+    for n, (kind, text) in enumerate(word):
+        if kind in ("var", "double"):
+            text = text[1:-1] if kind == "double" else text
+            out, last = "", 0
+            for use in SHELL_VAR.finditer(text):
+                name = use.group(1) or use.group(2)
+                follows = text[use.end():use.end() + 1]
+                if not name or use.group(1) and follows not in ("", " ", "/", "."):
+                    return None
+                if name == "HOME":
+                    found = os.path.expanduser("~")
+                elif name == "TMPDIR":
+                    found, tmp = (os.environ.get("TMPDIR") or "/tmp").rstrip("/"), True
+                elif name in known:
+                    found, was_tmp = known[name]
+                    tmp = tmp or was_tmp
+                else:
+                    return None
+                out, last = out + text[last:use.start()] + found, use.end()
+            if kind == "var" and re.search(r"[\s*?\[]", out + text[last:]):
+                return None
+            value += out + text[last:]
+        elif kind == "single":
+            value += text[1:-1]
+        else:
+            glob = glob or bool(GLOB.search(text))
+            if n == 0 and text.startswith("~"):
+                if not (text.startswith("~/") or text == "~" and len(word) == 1):
+                    return None
+                text = os.path.expanduser("~") + text[1:]
+            value += text
+    if not value and all(kind == "var" for kind, _ in word):
+        return None  # an unquoted empty variable is no argument at all
+    return value, glob, tmp
+
+
+def _writer_targets(name, args, here):
+    """The paths a plain cp, mv, tee, touch, mkdir, chmod, rm or sed -i changes, or None when its shape is not understood.
+    args are (value, glob, tmp)."""
+    if any(glob for _, glob, _ in args):
+        return None
+    if name == "sed":
+        rest, scripts, suffix, inplace = list(args), [], "", False
+        while rest and rest[0][0].startswith("-"):
+            flag = rest.pop(0)[0]
+            if flag == "-i":  # BSD (macOS) takes the next argument as the backup suffix, whatever it is
+                inplace = True
+                if rest and re.fullmatch(r"(?:\.\w+)?", rest[0][0]):
+                    suffix = rest.pop(0)[0]
+                elif not rest or rest[0][0] != "-e":
+                    return None
+            elif re.fullmatch(r"-i\.\w+", flag):
+                inplace, suffix = True, flag[2:]
+            elif flag == "-e" and rest:
+                scripts.append(rest.pop(0))
+            else:
+                return None
+        if not scripts:
+            scripts, rest = rest[:1], rest[1:]
+        if not (inplace and scripts and rest) or not all(SED_SCRIPT.fullmatch(s) for s, _, _ in scripts):
+            return None
+        return None if any(v.startswith("-") for v, _, _ in rest) else rest + [(v + suffix, g, t) for v, g, t in rest if suffix]
+    if name == "chmod":
+        rest = list(args)
+        while rest and re.fullmatch(r"-[Rfv]+", rest[0][0]):
+            rest.pop(0)
+        if len(rest) < 2 or not CHMOD_MODE.fullmatch(rest[0][0]) or any(v.startswith("-") for v, _, _ in rest[1:]):
+            return None
+        return rest[1:]
+    operands, recursive, options = [], False, True
+    for arg in args:
+        if options and arg[0] == "--":
+            options = False
+        elif options and arg[0].startswith("-"):
+            if not re.fullmatch(WRITER_FLAGS[name], arg[0]):
+                return None
+            recursive = recursive or name == "cp" and bool(set("arR") & set(arg[0]))
+        else:
+            operands.append(arg)
+    if name not in ("cp", "mv"):
+        return operands
+    if len(operands) < 2:
+        return None
+    sources, dest = operands[:-1], operands[-1]
+    if recursive and any(os.path.islink(os.path.join(here, v)) for v, _, _ in sources):
+        return None  # the copy would be a second link to the same place
+    targets = [dest] + (sources if name == "mv" else [])
+    if os.path.isdir(os.path.join(here, dest[0])):  # a file lands inside (and may follow a link that is already there)
+        inside = [(os.path.join(dest[0], os.path.basename(v.rstrip("/"))), False, dest[2]) for v, _, _ in sources]
+        targets = inside + (targets if name == "mv" or recursive else [])  # a recursive copy of `dir/` fills the folder itself
+    return targets
+
+
+def _dry_run_checkout(values, here):
+    """The folder of a copy of ai-setup other than the live one, when the command is its installer with --dry-run."""
+    if len(values) > 1 and re.fullmatch(r"python3?|bash|sh|zsh", values[0]):
+        flags = r"-[IuEBsS]+" if values[0].startswith("python") else r"-[IuEBS]+"  # a shell with -s runs stdin, not the file
+        values = values[1:]
+        while values and re.fullmatch(flags, values[0]):
+            values = values[1:]
+    if not values or os.path.basename(values[0]) not in INSTALLERS:
+        return None
+    if "--dry-run" not in values[1:] or any("/" in v or v.startswith("~") for v in values[1:]):
+        return None
+    folder = os.path.dirname(os.path.realpath(os.path.join(here, values[0])))
+    if folder.lower() == os.path.realpath(ROOT).lower() or not os.path.isfile(os.path.join(folder, "core", "guard", "guard.py")):
+        return None
+    return folder
+
+
+PY_HEREDOC = re.compile(r"python3 -I - <<'([A-Za-z_][A-Za-z0-9_]*)'", re.ASCII)
+PY_BLOCK = "\x01"  # stands for a heredoc's code on its command line: the command itself may hold no control character
+
+
+def _split_heredocs(command):
+    """(command lines without heredoc bodies, the python code blocks in order), read once from the top, so a heredoc line
+    inside a body is text and a body cannot swallow a command. Only `cat >[>] file <<'E'`, `tee [-a] file <<'E'` and
+    `python3 -I - <<'E'`, alone on their line. None when a body does not end or the line may be inside a quoted string."""
+    lines, kept, codes, i = command.split("\n"), [], [], 0
+    while i < len(lines):
+        data, code = FILE_HEREDOC.fullmatch(lines[i]), PY_HEREDOC.fullmatch(lines[i])
+        if not (data or code):
+            kept.append(lines[i])
+            i += 1
+            continue
+        word = data.group(2) if data else code.group(1)
+        if word not in lines[i + 1:] or _plain_shell("\n".join(kept)) is None:
+            return None
+        end = lines.index(word, i + 1)
+        if code:
+            codes.append("\n".join(lines[i + 1:end]))
+        kept.append(lines[i][:lines[i].index("<<")] + (PY_BLOCK if code else ""))
+        i = end + 1
+    return "\n".join(kept), codes
+
+
+# What inline code may import, and what it may name in each module: enough to read files and print about them
+INLINE_IMPORTS = {
+    "ast": {"parse", "walk", "FunctionDef", "ClassDef"},
+    "collections": {"Counter", "defaultdict"},
+    "datetime": {"date", "datetime", "timedelta"},
+    "json": {"load", "loads", "dumps"},
+    "os": {"environ", "listdir", "path.basename", "path.dirname", "path.exists", "path.expanduser", "path.isdir", "path.isfile", "path.join"},
+    "re": {"search", "match", "findall", "finditer", "split", "sub"},
+}
+INLINE_BUILTINS = {"abs", "all", "any", "dict", "enumerate", "float", "int", "isinstance", "len", "list", "max", "min", "open", "print",
+                   "range", "repr", "reversed", "round", "set", "sorted", "str", "sum", "tuple", "zip"}
+
+
+# the syntax a script that reads and prints needs. Anything else (match, class, def, decorators, lambda, walrus, yield, try,
+# global...) is refused: some of it reads attributes or binds names with no node that the checks below look at
+READING_NODES = (ast.Module, ast.Import, ast.alias, ast.Expr, ast.Assign, ast.AugAssign, ast.For, ast.If, ast.With, ast.withitem,
+                 ast.Continue, ast.Break, ast.Pass, ast.Name, ast.Constant, ast.Attribute, ast.Subscript, ast.Slice, ast.Starred,
+                 ast.Call, ast.keyword, ast.BoolOp, ast.BinOp, ast.UnaryOp, ast.Compare, ast.IfExp, ast.Tuple, ast.List, ast.Set,
+                 ast.Dict, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.comprehension, ast.JoinedStr,
+                 ast.FormattedValue, ast.expr_context, ast.boolop, ast.operator, ast.unaryop, ast.cmpop)
+
+
+FRAME_PREFIXES = ("_", "f_", "gi_", "cr_", "ag_", "tb_", "co_")
+
+
+def reading_code(code):
+    """True when python code can only read: only READING_NODES, every name is its own, a listed builtin or a listed part of a
+    listed module, every `with` is an open() and every open() is a plain read. Anything else, a syntax error included, is False."""
+    if CODE_WRITES.search(code) or RUNS_COMMANDS.search(code) or DYNAMIC_PYTHON.search(code):
+        return False
+    try:
+        nodes = list(ast.walk(ast.parse(code)))
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    parent = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
+    modules, own = set(), set()
+    for node in nodes:
+        if not isinstance(node, READING_NODES) or isinstance(node, ast.withitem) and not (
+                isinstance(node.context_expr, ast.Call) and getattr(node.context_expr.func, "id", None) == "open"):
+            return False
+        if isinstance(node, ast.Import):
+            if any(a.asname or a.name not in INLINE_IMPORTS for a in node.names):
+                return False
+            modules.update(a.name for a in node.names)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            own.add(node.id)
+    for node in nodes:
+        if isinstance(node, ast.Attribute) and (node.attr.startswith(FRAME_PREFIXES) or node.attr == "open"
+                                                or not isinstance(node.ctx, ast.Load)):
+            return False  # dunders, and frames: they lead to every name of the module. Attributes are only read
+        if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)):
+            continue
+        name, up = node.id, parent[node]
+        if name == "open":  # only called, with one positional argument and a literal read mode
+            if not (isinstance(up, ast.Call) and up.func is node and len(up.args) <= 1
+                    and not any(isinstance(a, ast.Starred) for a in up.args)
+                    and all(k.arg in ("encoding", "errors", "newline") or k.arg == "mode" and isinstance(k.value, ast.Constant)
+                            and k.value.value in ("r", "rt", "rb") for k in up.keywords)):
+                return False
+        elif name in modules:  # never bare (m = os): the dotted name must reach a listed part
+            dotted = ""
+            while dotted not in INLINE_IMPORTS[name]:
+                if not (isinstance(up, ast.Attribute) and up.value is node):
+                    return False
+                dotted, node, up = f"{dotted}.{up.attr}".lstrip("."), up, parent[up]
+        elif name.startswith("__") or name not in INLINE_BUILTINS and (hasattr(builtins, name) or name not in own):
+            return False
+    return True
+
+
+def writes_elsewhere(command, policy, cwd):
+    """True only when the whole line is understood and nothing it writes to is protected. Every command must be read-only,
+    or a plain cd, assignment, writer, reading inline python or dry run of a copy's installer, run in a folder that is known.
+    When in doubt: False, and the word scan decides."""
+    if plain_comment_heredoc(command) != command:
+        return True  # `gh pr|issue comment N <<'E'`: the body is text for gh
+    if any((c < " " and c not in "\n\t") or c == "\x7f" for c in command):
+        return False
+    split = _split_heredocs(command)
+    if split is None:
+        return False
+    text, blocks = split
+    commands = _parse(text)
+    if not commands:
+        return False
+    patterns = protected_patterns(policy)
+    reads = policy.get("read_only_commands", [])
+    here, maybe, known = os.path.normpath(cwd), False, {}
+    dry_runs, written, writers = [], [], False
+    codes, copies = [], []  # inline python on the line; folders that a cp -r or mv fills, maybe with links
+
+    def elsewhere(target):
+        value, glob, tmp = target
+        parts = value.split("/")
+        full = os.path.join(here, value)
+        real = os.path.realpath(full)
+        if (not value or glob or "~" in value or tmp and ".." in parts or ".git" in (p.lower() for p in parts)
+                or reaches(full, patterns) or any(real.lower().startswith(c.lower() + "/") for c in copies)):
+            return False  # inside a copy made on this line, a link that is not there yet may lead anywhere
+        written.append(real)
+        return True
+
+    for n, (before, words, redirects) in enumerate(commands):
+        after = commands[n + 1][0] if n + 1 < len(commands) else None
+        args = [_expand(w, known) for w in words]
+        targets = [(op, _expand(w, known)) for op, w in redirects]
+        if not args or None in args or any(t is None for _, t in targets) or maybe and before != "&&":
+            return False
+        values = [a[0] for a in args]
+        raw = ["".join(t for _, t in w) for w in words]
+        assigned = re.match(r"([A-Za-z_]\w{0,2})=", raw[0])
+        if assigned:  # S=/literal, alone and certain to run in this shell; a short name, so never PATH, HOME or TMPDIR
+            name, value = assigned.group(1), values[0][assigned.end():]
+            if (len(words) > 1 or redirects or before not in (None, ";", "\n") or after in ("|", "||")
+                    or name.upper() in SPECIAL_VARS | {"ENV"} or not re.fullmatch(r"[\w./:@%+=,-]*", value)):
+                return False
+            known[name] = value, args[0][2]
+            continue
+        if raw[0] != values[0] and "/" not in values[0]:
+            return False  # a quoted or built command name (a ~ or $VAR path to a copy's installer is judged below)
+        if not all(elsewhere(t) for op, t in targets if op != "<"):
+            return False
+        name = values[0]
+        if name == "cd":
+            # a `~` left after expansion was quoted: the shell takes it as a name, _cd_target would take it as home
+            nxt = _cd_target(values, here, "") if len(args) == 2 and not args[1][1] and "~" not in values[1] else None
+            if nxt is None or redirects or before in ("|", "||") or after in ("|", "||"):
+                return False
+            here, maybe = nxt, maybe or writers or before == "&&"  # a writer before it may have taken the folder away
+            continue
+        text = " ".join(raw)
+        if values[:2] == ["python3", "-I"] and values[2:3] in (["-"], ["-c"]):  # with its heredoc, or one quoted string and no $
+            if before != "|" and values[2:] == ["-", PY_BLOCK]:
+                code = blocks.pop(0)
+                alone = f"python3 -I - <<'E'\n{code}\nE"
+            elif (before != "|" and len(words) == 4 and values[2] == "-c" and len(words[3]) == 1
+                    and words[3][0][0] in ("single", "double") and (words[3][0][0] == "single" or "$" not in raw[3])
+                    and not any(op == "<" for op, _ in targets)):
+                code, alone = values[3], text
+            else:
+                return False
+            if not reading_code(code) or scan_protected(alone, policy, here):
+                return False
+            codes.append(code)
+        elif (SED_PRINT.fullmatch(text) or name != "sed" and (any(fnmatch.fnmatchcase(text, p) for p in reads)
+                                                              or name in ("printf", "cut") and reads)):
+            if name == "cut" and not all(re.match(r"-[cdf]", v) for v in values[1:] if v.startswith("-")):
+                return False
+            if any(re.match(r"--(?:o|pre|ext|te|hostname)", v) and v != "--oneline" for v in values):  # options that write or run
+                return False
+            if name == "printf" and not (len(args) > 1 and not args[1][1] and not values[1].startswith("-")
+                                         and PRINTF_TEXT.fullmatch(values[1])):
+                return False
+        elif name in WRITER_FLAGS or name in ("chmod", "sed"):
+            found = None if before == "|" else _writer_targets(name, args[1:], here)
+            if found is None or not all(elsewhere(t) for t in found):
+                return False
+            writers = True
+            if name == "mv" or name == "cp" and any(re.fullmatch(r"-\w*[arR]\w*", v) for v in values[1:]):
+                copies.append(os.path.realpath(os.path.join(here, values[-1])))
+        else:
+            folder = _dry_run_checkout(values, here)
+            if folder is None or before == "|":
+                return False
+            dry_runs.append(folder)
+    for code in codes:  # it must not name, import or run what the line writes
+        for path in (w for w in written if not w.startswith("/dev/")):
+            if path.endswith((".py", ".pyc", ".pth", ".so")) or re.search(rf"(?<![\w.-]){re.escape(os.path.basename(path))}(?![\w-])", code):
+                return False
+    # a copy's installer runs code from its folder: nothing else on the line may have changed it
+    return not dry_runs or not (writers or any(w.startswith(f + "/") for f in dry_runs for w in written))
 
 
 def review_write(command, policy):
@@ -1041,7 +1622,9 @@ def plain_comment_heredoc(command):
     return first if "".join(after).strip(" \t") == "" else command
 
 
-FILE_HEREDOC = re.compile(r"""(?:cat\s+>>?\s*|tee\s+(?:-a\s+)?)("?[\w./~${}-]+"?)\s*<<'([A-Za-z_][A-Za-z0-9_]*)'""", re.ASCII)
+# the file name is balanced (no quote, or quoted on both sides; braces only as ${VAR}): an open one would swallow the next lines
+_HEREDOC_FILE = r"""(?:[\w./~$-]|\$\{\w+\})+"""
+FILE_HEREDOC = re.compile(rf"""(?:cat\s+>>?\s*|tee\s+(?:-a\s+)?)("{_HEREDOC_FILE}"|{_HEREDOC_FILE})\s*<<'([A-Za-z_][A-Za-z0-9_]*)'""", re.ASCII)
 AFTER_HEREDOC = {"gh", "git", "cat", "tee", "echo", "cd", "ls", "pwd", "head", "tail", "grep", "rg", "jq", "wc", "true", "rm", "mkdir", "test"}
 AFTER_HEREDOC_NOT = {"git": {"rebase", "bisect", "filter-branch", "submodule", "difftool", "mergetool", "config", "remote", "apply", "am", "daemon", "hook", "credential"},
                      "gh": {"alias", "extension", "ext", "codespace", "cs"}}  # subcommands that can run a file or change what a later command means

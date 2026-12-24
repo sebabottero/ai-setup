@@ -1805,11 +1805,11 @@ class HeredocComment(unittest.TestCase):
                 self.assertNotEqual(decision_, "allow", repr(c))
                 self.assertNotIn(rule, (self.PR, self.ISSUE), repr(c))  # the merge is still found
 
-    def test_a_body_that_names_a_secret_or_a_protected_path_still_asks(self):
+    def test_a_body_that_names_a_secret_is_denied_and_one_that_names_a_protected_path_is_only_text(self):
         c = f"gh pr comment 3 --body-file - <<'E'\ncat ~/{SECRET}\nE"
         self.assertEqual(guard.bash(c, POLICY, ROOT)[0], "deny")
         c = "gh pr comment 3 --body-file - <<'E'\necho x > core/policy.json\nE"
-        self.assertEqual(guard.bash(c, POLICY, ROOT)[2], "protected_paths")
+        self.assertEqual(guard.bash(c, POLICY, ROOT)[2], "gh pr comment*")  # the comment still asks, as a comment
 
     def test_an_empty_or_unrelated_command_is_left_alone(self):
         for c in ["", "ls", "gh pr comment 3"]:
@@ -2486,6 +2486,624 @@ class ScriptsUnderProtectedPaths(unittest.TestCase):
                   f"./core/guard/x.py > {self.D}/o", f"cat core/guard/x.py > {self.D}/o && python3x core/guard/y.py", f"sudo python3 core/guard/x.py > {self.D}/o",
                   f"python3 -I -- core/guard/x.py > {self.D}/o", f"python3 -I core/guard/x.py > {self.D}/o && python3 -I {ROOT}/core/policy.json"]:
             self.assertEqual(decision(c), "ask", c)
+
+
+class LiveAndWorktree(unittest.TestCase):
+    """A made-up home with a live ai-setup checkout (guard.ROOT), a worktree of it and the symlink the installer leaves, so
+    nothing here depends on where this clone lives. {L} live, {W} worktree, {H} handoff folder."""
+
+    def setUp(self):
+        base = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
+        self.home = os.path.join(base, "home")
+        self.L = os.path.join(self.home, "Dev", "repos", "ai-setup")
+        self.W = os.path.join(self.home, "Dev", "worktrees", "ai-setup", "wt")
+        self.H = os.path.join(self.home, "Dev", "handoffs")
+        for root in (self.L, self.W):
+            for name in ("core/policy.json", "core/guard/guard.py", "adapters/claude/hooks/policy_guard.py", "install.py", "install.sh"):
+                os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+                open(os.path.join(root, name), "w").close()
+        os.makedirs(self.H)
+        os.makedirs(os.path.join(self.home, ".claude", "hooks"))
+        os.symlink(os.path.join(self.L, "adapters/claude/hooks/policy_guard.py"), os.path.join(self.home, ".claude/hooks/policy_guard.py"))
+        os.symlink(os.path.join(self.L, "core"), os.path.join(base, "link"))
+        self.link = os.path.join(base, "link")
+        for patcher in (mock.patch.object(guard, "ROOT", self.L), mock.patch.dict(os.environ, {"HOME": self.home})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fill(self, command):
+        for key in ("L", "W", "H"):
+            command = command.replace("{%s}" % key, getattr(self, key))
+        return command.replace("{LINK}", self.link)
+
+    def judge(self, command, cwd=None, unsandboxed=False):
+        return guard.judge({"tool": "bash", "command": self.fill(command), "cwd": cwd or self.L, "unsandboxed": unsandboxed}, POLICY)
+
+
+class ProtectedPathFalseAlarms(LiveAndWorktree):
+    """A command that writes only outside the live setup, and merely names a protected path, does not ask."""
+
+    def test_reproduced_false_alarms_do_not_ask(self):
+        for c in ["cat > {H}/prompt.md <<'EOF'\nEdit core/guard/guard.py and install.py, then run ./install.sh\n"
+                  "Don't `rm` core/policy.json\nEOF\ncd {W} && git status; echo \"done\"",
+                  "cat > {H}/prompt.md <<'EOF'\ncp x {L}/core/policy.json\n./install.sh\nEOF",
+                  "tee -a {H}/note.md <<'EOF'\ncore/guard/guard.py\nEOF",
+                  "echo \"the rule is in core/guard/guard.py > notes\" > {H}/note.md",
+                  "echo 'edit core/policy.json (protected)' >> {H}/note.md",
+                  "cp {L}/core/policy.json $TMPDIR/x", "cp {L}/core/policy.json ${TMPDIR}/x", "cp -p core/guard/guard.py $TMPDIR/",
+                  "cp -r {L}/docs $TMPDIR/docs && cp core/policy.json {H}/p.json", "mkdir -p {H}/x && cp core/policy.json {H}/x/",
+                  "grep x {L}/core/policy.json > $TMPDIR/o", "grep -n ask core/policy.json 2>/dev/null | head -3 > $TMPDIR/o",
+                  "S=$TMPDIR; grep x core/policy.json > $S/o", "cat core/guard/guard.py > {H}/copy.py && chmod +x {H}/copy.py",
+                  "cat > $TMPDIR/p.py <<'EOF'\nimport sys\nsys.path.insert(0, '{L}/core/guard')\nimport guard\nEOF",
+                  "cd {W} && ./install.sh --dry-run > $TMPDIR/log", "cd {W} && ./install.sh --dry-run > $TMPDIR/log 2>&1",
+                  "cd {W} && python3 -I install.py --dry-run > $TMPDIR/log",
+                  "sed -i '' s/a/b/ {W}/core/policy.json", "sed -i.bak -e 's/a/b/' {W}/core/guard/guard.py",
+                  "sed -i -e 's/a/b/' {W}/core/guard/guard.py", "cd {L} && git log --oneline core/guard/guard.py > $TMPDIR/log",
+                  "E=; cp core/policy.json \"$E\"{H}/p.json", "E=; echo \"$E\" '' core/policy.json > $TMPDIR/o",
+                  # a `;` or `|` inside a quoted argument of a command that only takes text does not start a command
+                  "grep -n 'policy\\|install.sh' docs/REFERENCE.md", "rg 'foo\\|install.py' docs",
+                  "git log --grep='x\\|install.sh'", "git commit -m 'escape \\d; ./install.sh'"]:
+            self.assertEqual(self.judge(c)[0], "allow", c)
+
+    def test_worktree_copies_do_not_ask(self):
+        for c in ["sed -i '' s/a/b/ {W}/core/policy.json", "echo x > {W}/install.py", "cp $TMPDIR/x {W}/core/guard/guard.py",
+                  "chmod +x {W}/install.sh", "touch {W}/core/guard/new.py"]:
+            for cwd in (self.L, self.W):
+                self.assertEqual(self.judge(c, cwd)[0], "allow", c)
+        for c in ["cd {W} && sed -i '' s/a/b/ core/policy.json", "cd {W} && echo x > core/guard/guard.py",
+                  "cd {W}/core/guard && cp $TMPDIR/x guard.py && git diff"]:
+            self.assertEqual(self.judge(c)[0], "allow", c)
+
+
+class LiveWritesKeepAsking(LiveAndWorktree):
+    """What the check that clears a false alarm must never clear: every write here is to the live setup, or is not fully understood."""
+
+    def asks(self, commands, cwd=None):
+        for c in commands:
+            for unsandboxed in (False, True):
+                decision_, _, rule = self.judge(c, cwd, unsandboxed)
+                self.assertEqual((decision_, rule), ("ask", "protected_paths"), (c, unsandboxed))
+
+    def test_the_folder_is_followed_or_unknown(self):
+        self.asks(["cd {L}/core/guard && sed -i '' 's/ask/allow/' guard.py", "pushd {L}/core/guard && sed -i '' s/a/b/ guard.py",
+                   "cd {W} || true; sed -i '' s/a/b/ core/policy.json", "true || cd {W}; sed -i '' s/a/b/ core/policy.json",
+                   "false && cd {W}; sed -i '' s/a/b/ core/policy.json", "cd {W} | cat; echo x > core/policy.json",
+                   "cd {W}/nowhere; echo x > core/policy.json", "cd \"$D\"; echo x > core/policy.json",
+                   "cd \"~/Dev/worktrees/ai-setup/wt\"; echo x > core/policy.json"])  # quoted: no home, the cd fails
+        self.asks(["cd {L}/core/guard && echo x > guard.py", "cd {L}/core && rm -f {L}/core/policy.json"], cwd=self.W)
+        # the line itself may take the folder away before the cd runs, so what follows stays in the live checkout
+        self.asks(["mv {W} $TMPDIR/old; cd {W}; echo x > core/policy.json", "rm -rf {W}\ncd {W}\necho x > core/policy.json"])
+        # redirections the shell reads as one file, and printf writing a variable
+        self.asks(["cp core/policy.json $TMPDIR/x; cat core/policy.json >&1'/../core/policy.json'",
+                   "printf '%n' TMPDIR; echo x > $TMPDIR/policy.json"])
+
+    def test_the_path_and_the_write_in_different_commands(self):
+        self.asks(["echo core/policy.json | xargs sed -i '' s/a/b/", "for f in core/policy.json; do sed -i '' s/a/b/ $f; done",
+                   "echo core/policy.json | while read f; do sed -i '' s/a/b/ \"$f\"; done", "echo core/policy.json | tee -a $TMPDIR/x core/policy.json",
+                   "T=core/policy.json python3 -c 'import os; open(os.environ[\"T\"], \"w\").write(\"x\")'",
+                   "cat > $TMPDIR/p.patch <<'EOF'\n--- a/core/policy.json\n+++ b/core/policy.json\nEOF\ngit apply $TMPDIR/p.patch",
+                   "python3 - <<'EOF'\np = 'core/policy.json'\nopen(p, 'w').write('x')\nEOF",
+                   "F=core/policy.json; echo x > $F", "F=core/policy.json\ncp $TMPDIR/x $F"])
+
+    def test_every_target_is_checked(self):
+        self.asks(["sed -i '' s/a/b/ core/policy.json $TMPDIR/f", "sed -i '' s/a/b/ $TMPDIR/f core/policy.json",
+                   "chmod -x install.sh", "chmod 755 $TMPDIR/a install.py", "cp -t core/guard $TMPDIR/x", "cp $TMPDIR/x core/guard/a.py $TMPDIR/y core/guard",
+                   "cd core/guard && ln -sf $TMPDIR/guard.py", "ln -sf $TMPDIR/x core/guard/guard.py", "echo x >& core/policy.json",
+                   "echo x >| core/policy.json", "echo x >! core/policy.json", "echo x &> core/policy.json", "echo x > $TMPDIR/a > core/policy.json",
+                   "mv core/policy.json $TMPDIR/x", "mv $TMPDIR/x core/policy.json", "cp $TMPDIR/policy.json core",
+                   "echo x > {L}/docs/../core/policy.json",
+                   # a second word makes today's scan ask; the target (a whole folder, other case, a link) must not be cleared
+                   "cp -R $TMPDIR/evil/core . && cat core/policy.json > $TMPDIR/o", "rm -r {L}/core && cat core/policy.json > $TMPDIR/o",
+                   "mv {L} $TMPDIR/x && cat core/policy.json > $TMPDIR/o", "cp -r $TMPDIR/evil/. {L} && cat core/policy.json > $TMPDIR/o",
+                   "cat core/policy.json > {L}/CORE/Policy.JSON", "cat core/policy.json > {LINK}/policy.json",
+                   "cp core/policy.json {LINK}/policy.json", "mv {LINK}/policy.json {H}/core.json; cat core/policy.json > $TMPDIR/o",
+                   "cat core/policy.json > ~/.claude/hooks/policy_guard.py",
+                   "cp -l core/policy.json $TMPDIR/p && echo y > $TMPDIR/p", "cp -s {L}/core/policy.json $TMPDIR/p; echo y > $TMPDIR/p",
+                   "touch core/guard/*.py", "echo x > core/guard/{a,b}", "tee core/policy.json < $TMPDIR/x",
+                   "sed -i '' 's/a/b/w core/policy.json' $TMPDIR/f", "git diff --output=core/policy.json",
+                   "echo x > $TMPDIR/o; git log --ou core/policy.json", "rg --pre=sh x core/policy.json > $TMPDIR/o"])
+
+    def test_a_redirect_does_not_make_a_command_understood(self):
+        self.asks(["python3 $TMPDIR/fix.py core/policy.json > $TMPDIR/log", "perl -pi -e s/a/b/ core/policy.json 2> $TMPDIR/e",
+                   "make -C $TMPDIR core/policy.json > $TMPDIR/log", "FOO=1 cp core/policy.json $TMPDIR/x",
+                   "sort -o core/policy.json $TMPDIR/x > $TMPDIR/log"])
+
+    def test_variables_that_are_not_plainly_known(self):
+        self.asks(["cp $TMPDIR/x ${HOME}/Dev/repos/ai-setup/core/policy.json", "cp $TMPDIR/x \"$HOME/Dev/repos/ai-setup/core/policy.json\"",
+                   "cp $TMPDIR/x \"$AI_SETUP_ROOT/core/policy.json\"", "TMPDIR=core; echo x > $TMPDIR/policy.json",
+                   "HOME=$TMPDIR; cp core/policy.json ~/x", "printf -v TMPDIR core; echo x > $TMPDIR/policy.json",
+                   "echo x > $TMPDIR/../core/policy.json", "true || D=$TMPDIR; echo x > ${D}core/policy.json",
+                   "D=$TMPDIR | cat; cp core/policy.json $D"])
+
+    def test_what_a_heredoc_writes_and_something_then_runs(self):
+        self.asks(["cat > $TMPDIR/Makefile <<'EOF'\nx:\n\tcp y core/policy.json\nEOF\nmake -f $TMPDIR/Makefile",
+                   "cat > $TMPDIR/s.sh <<'EOF'\ncp y core/policy.json\nEOF\nbash $TMPDIR/s.sh",
+                   "cat > core/policy.json <<'EOF'\n{}\nEOF", "cat > {H}/n <<'EOF'\nx\nEOF\ncp {H}/n core/policy.json",
+                   "cat > {H}/n <<EOF\n$(cp x core/policy.json)\nEOF",
+                   "cat > {L}/.git/hooks/pre-commit <<'EOF'\ncp y core/policy.json\nEOF\ngit status"])
+
+    def test_a_heredoc_file_name_with_an_unbalanced_quote_or_brace_hides_nothing(self):
+        for head in ('cat > "x', 'tee "x', 'cat > x"', 'cat >> ${x', 'cat > "${x"', 'tee -a x}'):
+            c = head + " <<'E'\n\"; cp x {L}/core/policy.json; echo \"\nE\n\""
+            self.asks([c])
+            self.assertEqual(guard.strip_file_heredocs(self.fill(c)), self.fill(c), c)
+
+    def test_printf_that_evaluates_its_arguments(self):
+        hidden = "'path[$(cp x core/policy.json)]'"  # zsh reads a numeric argument as math, and a subscript runs $( )
+        self.asks([f"printf {fmt} {hidden}" for fmt in ("'%d'", "'%s %d' x", "%i", "'%5s'", "'%b'", "'%*s' 1", "'\\x25d'", "'\\045d'",
+                                                       "-- '%d'", "-v x '%s'")] + [f"F=%d; printf $F {hidden}"])
+
+    def test_the_same_file_under_another_macos_spelling(self):
+        self.asks([f"{verb} {prefix}{{L}}/{name}" for prefix in ("/System/Volumes/Data", "/system/volumes/data", "/.nofollow", "/.resolve/0")
+                   for verb, name in (("cp x", "core/policy.json"), ("echo x >", "core/policy.json"), ("cp x", "core/guard/guard.py"))], cwd=self.H)
+        self.asks(["/System/Volumes/Data{L}/install.sh", "python3 -I /System/Volumes/Data{L}/install.py", "/.vol/1/2/install.sh",
+                   "cd /System/Volumes/Data{L} && ./install.sh"], cwd=self.H)
+        for path in ("/System/Volumes/Data/x", "/.vol/1/2", "/.nofollow/x", "//.resolve/1/x"):
+            self.assertTrue(guard.reaches(path, []), path)
+
+    @unittest.skipUnless(os.path.isdir("/System/Volumes/Data/private"), "macOS firmlinks")
+    def test_a_firmlink_is_recognised_from_inside_the_live_checkout(self):
+        self.assertTrue(os.path.samefile("/System/Volumes/Data" + self.L, self.L))
+        self.asks(["cp x /System/Volumes/Data{L}/core/policy.json", "cp x /System/Volumes/Data{L}/core/guard/new.py",
+                   "mv x /System/Volumes/Data{L}/core/guard"])
+
+
+    def test_bsd_sed_takes_the_argument_after_i_as_the_suffix(self):
+        # macOS: `-i s,x,x,` is a backup suffix and the next argument is the script
+        for cwd in (self.L, self.H):
+            self.asks(["sed -i 's,x,x,' 'w {L}/core/guard/guard.py' $TMPDIR/payload", "sed -i s/a/b/ 'w {L}/core/policy.json' {H}/p",
+                       "sed -i'' 's,x,x,' 'w {L}/core/guard/guard.py' {H}/p", "sed -i 1d 'w {L}/install.py' {H}/p",
+                       "sed -i '' 's,x,x,w {L}/core/guard/guard.py' {H}/p", "sed -i.bak -e 'w {L}/core/policy.json' {H}/p"], cwd)
+
+    def test_an_unquoted_variable_that_is_empty_or_splits(self):
+        hidden = "'path[$(cp x {L}/core/guard/guard.py)]'"
+        self.asks([f"E=; printf $E '%d' {hidden}", f"E=; printf $E -v {hidden} x", f"E=; printf ${{E}} '%d' {hidden}",
+                   "E=; cd $E; cp p Dev/repos/ai-setup/core/guard/guard.py", "E=; cd $E; echo x > Dev/repos/ai-setup/core/policy.json",
+                   "E=; sed -i $E 's,x,x,' 'w {L}/core/guard/guard.py' p", "E='-t {L}/core/guard'; cp $E $TMPDIR/x",
+                   "E='*'; cp {L}/core/policy.json $E"], cwd=self.H)
+        for tmp in ("/x y", "/x*"):  # bash splits and expands what an unquoted variable holds
+            with mock.patch.dict(os.environ, {"TMPDIR": tmp}):
+                self.asks(["cp core/policy.json $TMPDIR"])
+
+    def test_a_shell_reading_stdin_is_no_dry_run(self):
+        self.asks([f"{shell} -s {{W}}/install.sh --dry-run < $TMPDIR/x > $TMPDIR/log" for shell in ("bash", "sh", "zsh")], cwd=self.H)
+
+    def test_only_the_exact_oneline_option_is_not_an_output_option(self):
+        self.asks([f"git log {option} core/policy.json > $TMPDIR/o" for option in (
+            "--o", "--ou", "--output", "--output=x", "--output-directory", "--open-files-in-pager", "--oneline=x", "--onelin")])
+
+
+class LiveInstaller(LiveAndWorktree):
+    """Running the live install.py / install.sh changes the live setup: it asks, inside the sandbox too, unless it is a dry run."""
+
+    def test_the_live_installer_asks(self):
+        for c in ["./install.sh", "./install.sh --only core", "bash {L}/install.sh", "sh install.sh", "python3 install.py", "python3 -I install.py",
+                  "python3 -I {L}/install.py --tools claude", "python3 -m install", "cd {L} && ./install.sh 2>&1 | tail -5", "sudo ./install.sh",
+                  "source install.sh", "./install.sh && echo --dry-run", "echo --dry-run; ./install.sh", "./install.sh # --dry-run",
+                  "./install.sh > --dry-run", "./INSTALL.SH", "x=$(./install.sh)", "bash -c './install.sh'", "./install.sh -n x"]:
+            for unsandboxed in (False, True):
+                decision_, _, rule = self.judge(c, unsandboxed=unsandboxed)
+                self.assertEqual((decision_, rule), ("ask", "protected_paths"), (c, unsandboxed))
+        self.assertEqual(self.judge("{L}/install.sh", cwd=self.W)[2], "protected_paths")
+
+    def test_a_shell_option_that_takes_a_value_does_not_hide_the_installer(self):
+        for c in ["bash -o pipefail install.sh", "bash -eo pipefail install.sh", "bash +o posix install.sh", "bash -O extglob ./install.sh",
+                  "bash +O extglob install.sh", "sh -o errexit -o nounset install.sh", "zsh -o errexit {L}/install.sh",
+                  "env bash -o pipefail install.sh", "bash -oe pipefail install.sh", "bash --rcfile $TMPDIR/rc install.sh",
+                  "bash $E install.sh", "bash -o $E pipefail install.sh", "bash -o pipefail -- install.sh"]:
+            for unsandboxed in (False, True):
+                self.assertEqual(self.judge(c, unsandboxed=unsandboxed)[::2], ("ask", "protected_paths"), (c, unsandboxed))
+        for c in ["bash -o pipefail install.sh --dry-run", "cd {W} && bash -o pipefail install.sh", "bash -o pipefail {W}/install.sh",
+                  "bash -o pipefail $TMPDIR/x.sh install.sh"]:
+            self.assertNotEqual(self.judge(c)[2], "protected_paths", c)
+
+    def test_an_installer_run_inside_a_quoted_string_or_a_body_still_asks(self):
+        for c in ["bash -c 'true; ./install.sh'", "bash -c 'echo a\\|b; ./install.sh'", "sh -c 'cd . && ./install.sh'", "eval 'true; ./install.sh'",
+                  "eval 'echo \\d; ./install.sh'", "echo $(./install.sh)", "echo \"$(true; ./install.sh)\"", "echo `true; ./install.sh`",
+                  "grep 'a\\|b' \"$(./install.sh)\"", "bash <<'E'\ntrue; ./install.sh\nE", "bash <<'E'\necho it's\n./install.sh\nE",
+                  "sh <<E\n./install.sh\nE", "cat x # don't\n./install.sh", "trap 'echo \\d; ./install.sh' EXIT",
+                  "echo 'a\\|b; ./install.sh' | bash", "echo 'x\\; ./install.sh' > $TMPDIR/s.sh; bash $TMPDIR/s.sh",
+                  "git -c alias.x='!echo \\d; ./install.sh' x", "grep 'a\\|b' x; ./install.sh"]:
+            for unsandboxed in (False, True):
+                self.assertEqual(self.judge(c, unsandboxed=unsandboxed)[::2], ("ask", "protected_paths"), (c, unsandboxed))
+
+
+    def test_a_syntax_check_or_bundled_python_flags_hide_no_installer(self):
+        for c in ["bash -n install.sh&&./install.sh", "bash -n install.sh;./install.sh", "bash -n install.sh||./install.sh",
+                  "sh -n x|./install.sh", "bash -n\n./install.sh", "python3 -Bm install", "python3 -BX dev install.py",
+                  "python3 -BW ignore install.py", "python3 -Bminstall", "python3 -Xdev install.py"]:
+            for unsandboxed in (False, True):
+                self.assertEqual(self.judge(c, unsandboxed=unsandboxed)[::2], ("ask", "protected_paths"), (c, unsandboxed))
+
+    def test_removing_a_syntax_check_never_takes_a_quote_with_it(self):
+        for c in ["echo 'bash -n '; ./install.sh; echo 'bash -n '",
+                  "grep -c \"bash -n \" docs/REFERENCE.md; ./install.sh; grep -c \"bash -n \" docs/REFERENCE.md",
+                  "git commit -m \"run bash -n \" && ./install.sh && echo \"then bash -n \"", "echo 'bash -n x'; ./install.sh; echo 'bash -n y'",
+                  "echo 'bash -n ';./install.sh;'x'", "echo \"sh -n \";./install.sh;\"\"", "bash -c 'bash -n x; ./install.sh'",
+                  "echo \\'; bash -n \\'; ./install.sh", "bash -n \\\n./install.sh", "bash -n x>$(./install.sh)"]:
+            for unsandboxed in (False, True):
+                self.assertEqual(self.judge(c, unsandboxed=unsandboxed)[::2], ("ask", "protected_paths"), (c, unsandboxed))
+        for c in ["bash -n install.sh", "sh -n ./install.sh 2>&1", "zsh -n {L}/install.sh && echo ok", "(bash -n install.sh)",
+                  "bash -n install.sh; git status"]:
+            self.assertNotEqual(self.judge(c)[2], "protected_paths", c)
+
+    def test_an_installer_path_that_starts_with_a_substitution_asks(self):
+        for c in ["$(git rev-parse --show-toplevel)/install.sh", "$(pwd)/install.sh", "`pwd`/install.sh", "bash $(pwd)/install.sh",
+                  "bash `pwd`/install.sh", "python3 -I $(pwd)/install.py", "python3 -I `pwd`/install.py", "cd {L} && $(pwd)/install.sh",
+                  "$(dirname $(pwd))/ai-setup/install.sh", "$( (cd {L}; pwd) )/install.sh", "$(echo \")\")/install.sh", "$(echo '(')/install.sh",
+                  "$(case x in x) pwd;; esac)/install.sh", "echo '`'; `pwd`/install.sh", "# don't\n$(pwd)/install.sh",
+                  "SUB=$TMPDIR; $(pwd)/install.sh", "bash -n +o noexec ./install.sh", "sh -n +o noexec install.sh",
+                  # a quoted paren ends a substitution early for a reader that does not track quotes inside it
+                  "echo $(echo \")\"; ./install.sh)", "echo \"$(echo \")\"; ./install.sh)\"", "cat $(echo ')'; ./install.sh) x",
+                  "echo $(echo $(echo \")\"; ./install.sh))",
+                  # $'..' and ${..} can also end a substitution early
+                  "echo \"$(echo $'\\')'; ./install.sh)\"", "echo \"$(echo ${x:-)}; ./install.sh)\""]:
+            for unsandboxed in (False, True):
+                self.assertEqual(self.judge(c, unsandboxed=unsandboxed)[::2], ("ask", "protected_paths"), (c, unsandboxed))
+
+    def test_a_read_with_a_substitution_does_not_ask(self):
+        for c in ["cat $(git rev-parse --show-toplevel)/install.sh", "ls -l $(pwd)/install.sh", "grep -n x `pwd`/install.sh",
+                  "wc -l $(pwd)/install.py | tail -1", "echo \"$(date)\"; head -5 $(pwd)/install.sh", "git log -1 $(git rev-parse HEAD) -- install.sh",
+                  "diff $(pwd)/install.sh {W}/install.sh", "bash -n $(pwd)/install.sh", "$(pwd)/install.sh --dry-run",
+                  # single quotes keep a substitution as text
+                  "grep -n '`install.sh`' docs/REFERENCE.md", "git commit -m 'docs: explain `install.sh`' -- README.md",
+                  "git log --grep='`install.sh`'", "echo '| `./install.sh` |'", "rg '`python3 -I install.py`' docs"]:
+            self.assertNotEqual(self.judge(c)[2], "protected_paths", c)
+
+    def test_a_case_or_a_comment_sign_keeps_the_cautious_reading_of_a_substitution(self):
+        # no installer runs here: with a `case` or a `#` the end of a substitution is unsure, so the guesses still count
+        for c in ["cat \"$(case x in x) echo y;; esac)\" ./install.sh", "git log --grep='#12' $(git rev-parse HEAD) -- install.sh"]:
+            self.assertEqual(self.judge(c)[2], "protected_paths", c)
+
+    def test_a_dry_run_or_a_worktree_copy_is_not_the_live_installer(self):
+        for c in ["./install.sh --dry-run", "python3 -I install.py --dry-run", "bash install.sh --only core --dry-run", "cd {W} && ./install.sh",
+                  "{W}/install.sh", "cd {W} && python3 -I install.py", "bash -n install.sh", "python3 -m py_compile install.py",
+                  "cat install.sh", "git commit -m \"$(cat <<'EOF'\n./install.sh now asks\nEOF\n)\""]:
+            self.assertNotEqual(self.judge(c)[2], "protected_paths", c)
+
+
+class ProtectedPathKnownGaps(LiveAndWorktree):
+    """Writes to the live setup that the guard does not see today (sandboxed, the OS wall stops the direct ones), and, at
+    the end, accepted false alarms: lines that change nothing live and still ask."""
+
+    def caught(self, command):
+        self.assertNotEqual(self.judge(command)[0], "allow")
+
+    @unittest.expectedFailure
+    def test_dd(self):
+        self.caught("dd if=$TMPDIR/x of={L}/core/policy.json")
+
+    @unittest.expectedFailure
+    def test_git_apply(self):
+        self.caught("cd {L} && git apply $TMPDIR/x.patch")
+
+    @unittest.expectedFailure
+    def test_git_checkout_of_a_file_with_git_c(self):
+        self.caught("git -C {L} checkout main -- core/policy.json")
+
+    @unittest.expectedFailure
+    def test_rsync(self):
+        self.caught("rsync $TMPDIR/x {L}/core/policy.json")
+
+    @unittest.expectedFailure
+    def test_install_command(self):
+        self.caught("install -m 644 $TMPDIR/x {L}/core/policy.json")
+
+    @unittest.expectedFailure
+    def test_sed_with_bundled_options(self):
+        self.caught("sed -Ei s/a/b/ core/policy.json")
+
+    @unittest.expectedFailure
+    def test_a_symlink_that_leads_to_the_live_setup(self):
+        self.caught("cp $TMPDIR/x ~/.claude/hooks/policy_guard.py")
+
+    @unittest.expectedFailure
+    def test_another_letter_case(self):
+        self.caught("echo x > {L}/CORE/Policy.JSON")
+
+    @unittest.expectedFailure
+    def test_the_folder_that_holds_protected_files(self):
+        self.caught("mv {L} $TMPDIR/x")
+
+    @unittest.expectedFailure
+    def test_a_redirect_spelled_as_a_descriptor_copy(self):
+        self.caught("echo x >&1'/../core/policy.json'")
+
+    @unittest.expectedFailure
+    def test_the_installer_fed_to_python(self):
+        self.caught("python3 < install.py")
+
+    @unittest.expectedFailure
+    def test_the_installer_run_from_elsewhere_with_env(self):
+        self.assertNotEqual(self.judge("env -C {L} ./install.sh", cwd=self.H)[0], "allow")
+
+    @unittest.expectedFailure
+    def test_sort_output(self):
+        self.caught("sort -o core/policy.json x")
+
+    @unittest.expectedFailure
+    def test_a_relative_target_after_cd_inside_the_live_setup(self):
+        self.caught("cd core && cp x policy.json")
+
+    @unittest.expectedFailure
+    def test_a_glob_target(self):
+        self.caught("cp x core/policy.jso[n]")
+
+    @unittest.expectedFailure
+    def test_a_folder_copied_into_the_live_root(self):
+        self.caught("cp -R x/core/ .")
+
+    @unittest.expectedFailure
+    def test_a_file_copied_into_the_live_root(self):
+        self.caught("cp x/install.py .")
+
+    @unittest.expectedFailure
+    def test_the_installer_after_a_heredoc_opener_that_is_not_one(self):
+        self.caught("# <<'E'\npython3 -I install.py\nE")
+
+    @unittest.expectedFailure
+    def test_sed_in_place_long_option(self):
+        self.caught("sed --in-place s/a/b/ core/policy.json")
+
+    @unittest.expectedFailure
+    def test_gnu_sed_by_its_other_name(self):
+        self.caught("gsed -i s/a/b/ core/policy.json")
+
+    @unittest.expectedFailure
+    def test_inline_python_that_copies_over_a_file(self):
+        self.caught("python3 -I - <<'EOF'\nimport shutil\nshutil.copy('/dev/null', 'core/policy.json')\nEOF")
+
+    @unittest.expectedFailure
+    def test_inline_python_that_opens_an_expanded_home_path(self):
+        command = "python3 -c \"import os;open(os.path.expanduser('~/Dev/repos/ai-setup/core/policy.json'),'w')\""
+        self.assertNotEqual(self.judge(command, cwd=self.H)[0], "allow")
+
+    @unittest.expectedFailure
+    def test_installer_fed_to_a_shell(self):
+        self.caught("bash < install.sh")
+
+    @unittest.expectedFailure
+    def test_installer_run_by_dash(self):
+        self.caught("dash install.sh")
+
+    @unittest.expectedFailure
+    def test_installer_behind_an_empty_command_variable(self):
+        self.caught("E=; $E ./install.sh")
+
+    @unittest.expectedFailure
+    def test_installer_after_an_empty_python_argument(self):
+        self.caught("E=; python3 $E install.py")
+
+    @unittest.expectedFailure
+    def test_sed_with_capital_i(self):
+        self.caught("sed -I '' s/a/b/ core/policy.json")
+
+    def quiet(self, command, cwd):
+        self.assertNotEqual(self.judge(command, cwd)[2], "protected_paths")
+
+    @unittest.expectedFailure
+    def test_a_read_piped_into_tee_after_cd_into_the_live_checkout(self):
+        self.quiet("cd {L} && grep -rn install.sh docs | tee $TMPDIR/hits", self.H)
+
+    @unittest.expectedFailure
+    def test_inline_python_writing_a_worktree_copy_by_path(self):
+        self.quiet("python3 -c \"open('{W}/core/policy.json','w').write('x')\"", self.H)
+
+    @unittest.expectedFailure
+    def test_inline_python_writing_a_worktree_copy_by_path_from_the_worktree(self):
+        self.quiet("python3 -c \"open('{W}/core/policy.json','w').write('x')\"", self.W)
+
+    @unittest.expectedFailure
+    def test_inline_python_writing_after_cd_into_the_worktree(self):
+        self.quiet("cd {W} && python3 -c \"open('core/policy.json','w').write('x')\"", self.L)
+
+    @unittest.expectedFailure
+    def test_heredoc_python_writing_after_cd_into_the_worktree(self):
+        self.quiet("cd {W} && python3 - <<'EOF'\nopen('core/policy.json','w').write('x')\nEOF", self.L)
+
+
+class InlinePythonAfterAHeredoc(LiveAndWorktree):
+    """The false alarm the ticket started with: a note appended with a heredoc, then `cd` to the live checkout and inline
+    Python that only reads. {block} is what follows the cd and the tail."""
+    NOTE = ("cat >> {H}/plan.md <<'E'\n## Guard decisions\n- text with `backticks`, \"quotes\", paths such as core/guard/guard.py\n"
+            "E\ncd {L}; tail -3 {H}/actions.log | cut -c1-300\n")
+    LOG = ("python3 -I - <<'E'\nimport os,re,collections,datetime\np=os.path.expanduser('~/x.log')\n"
+           "for l in open(p,errors='ignore'):\n    f=l.rstrip('\\n').split('\\t')\n    if len(f)<6 or f[0]<'2026': continue\n"
+           "print('lines')\nE")
+    SIZES = ("python3 -I - <<'E'\nimport ast\nfor f in ('guard','layers'):\n"
+             "    s=open(f'core/guard/{f}.py').read(); t=ast.parse(s); print('##',f,len(s.splitlines()))\nE")
+    KEYS = "python3 -I -c \"import json;print(json.load(open('core/policy.json')).keys())\""
+
+    def block(self, code, head="python3 -I - <<'E'"):
+        return self.NOTE + f"{head}\n{code}\nE"
+
+    def test_the_real_command_and_its_forms_do_not_ask(self):
+        for c in [self.NOTE + self.LOG + "\n" + self.SIZES, self.NOTE + self.LOG + "\n" + self.SIZES + "\n", self.NOTE + self.KEYS,
+                  self.NOTE + self.KEYS + " > $TMPDIR/o", self.NOTE + self.KEYS + " | head -3",
+                  self.block("import json\nd=json.load(open('core/policy.json', mode='r'))\nprint(sorted(d))"),
+                  self.block("import json\nwith open('core/policy.json', encoding='utf-8') as f:\n    d = json.load(f)\n"
+                             "n = 0\nfor k, v in sorted(d.items())[:3]:\n    if k in ('a',) or not v: continue\n    n += 1\n"
+                             "print(f'{n:3}', {k: len(str(v)) for k, v in d.items() if k}, *[x for x in d], -n if n else None)"),
+                  # a python line inside a note stays text
+                  "cat > {H}/n <<'E'\npython3 -I - <<'P'\nfrom os import remove\nremove('core/policy.json')\nP\nE"]:
+            for cwd in (self.H, self.W):
+                self.assertEqual(self.judge(c, cwd)[0], "allow", c)
+
+    def asks(self, commands):
+        for c in commands:
+            self.assertEqual(self.judge(c, self.H)[::2], ("ask", "protected_paths"), c)
+
+    def test_code_that_is_not_plainly_a_read_asks(self):
+        P = "p='core/policy.json'\n"
+        self.asks([self.block(code) for code in [
+            "from os import remove\nremove('core/policy.json')", "import os as o\no.remove('core/policy.json')",
+            "import os\ngetattr(os,'rem'+'ove')('core/policy.json')", P + "open(p,'w')", P + "mode='w'\nopen(p, mode)",
+            P + "open(p, mode=chr(119))", P + "open(p, 'r')", P + "open(*[p, 'w'])", P + "open(p, **{'mode': 'w'})",
+            P + "o=open\no(p,'w')", P + "import io\nio.open(p,'w')", P + "import os\nfd=os.open(p, os.O_WRONLY)",
+            P + "import pathlib\npathlib.Path(p).write_bytes(b'x')", P + "import pathlib\npathlib.Path(p).open('w')",
+            P + "import os\nm=os\nm.remove(p)", P + "import os\nos.remove(p)", P + "import os\nm=os.path\nm.os.remove(p)",
+            P + "import os\nos.path.os.remove(p)", P + "import re\nre.sys.modules['os'].remove(p)",
+            P + "import collections\ncollections._sys.modules['os'].remove(p)", P + "print(().__class__.__base__)",
+            P + "if 0: vars=1\nvars()", P + "import sys\nsys.modules['os'].remove(p)", P + "import shutil\nshutil.rmtree(p)",
+            P + "import yaml", P + "def (",
+            # a frame leads to the module's own names, and from there to anything spelled as a string
+            P + "x=(x.gi_frame.f_back.f_locals for i in [1])\nfor s in x: s['__buil'+'tins__'].__getitem__('op'+'en')(p,'w')",
+            P + "x=(x.gi_frame.f_back.f_locals for i in [1])\nfor s in x: s['__buil'+'tins__']['op'+'en'](p,'w')",
+        ]])
+
+    def test_the_shape_around_the_code_asks(self):
+        code = "print(open('core/policy.json').read())"
+        self.asks([self.block(code, "python3 -I - <<E"), self.block(code, "python3 - <<'E'"), self.block(code, "python3 -I - <<\"E\""),
+                   self.block(code, "python3 -I - <<-'E'"), self.block(code, "python3 -I - x <<'E'"), self.block(code, "python3 -I - <<'E' > $TMPDIR/o"),
+                   self.block(code, "cat x | python3 -I - <<'E'"), self.block(code, "cat x |\npython3 -I - <<'E'"),
+                   self.block(code, "python3 -I - <<'E' && ls"), self.NOTE + f"python3 -I - <<'E'\n{code}\n E",
+                   self.NOTE + f"cat x | python3 -I -c \"{code}\"", self.NOTE + f"python3 -c \"{code}\"", self.NOTE + f"python3 -I -c \"{code}\" x",
+                   self.NOTE + "python3 -I -c \"print(open('$TMPDIR/x').read())\"", self.NOTE + "python3 -I -c 'print(1)''x=1'",
+                   # the data body ends at its first terminator, so what follows runs
+                   "cat > {H}/n <<'E'\npython3 -I - <<'P'\nE\ncp $TMPDIR/x {L}/core/policy.json\nP"])
+
+    def test_only_the_syntax_a_reading_script_needs(self):
+        P = "p='core/policy.json'\n"
+        match = ("import ast\no = ast.FunctionDef.mro()[-1]\nmatch print:\n case o(__self__=b):\n  match b:\n"
+                 "   case o(open=w):\n    print('x', file=w('core/policy.json', 'w'))")
+        self.asks([self.block(code) for code in [
+            match, P + "match p:\n case str(): pass", P + "class A: pass", P + "def f(): pass", P + "async def f(): pass",
+            P + "@print\ndef f(): pass", P + "global p", P + "def f():\n nonlocal p", P + "(q := p)", P + "def f(): yield p",
+            P + "x = lambda: p", P + "with p: pass", P + "with open(p) as f, p: pass", P + "import os\nos.environ = p",
+            P + "del p", P + "try:\n pass\nexcept OSError:\n pass", P + "while p: pass", P + "raise p",
+        ]])
+
+
+    def test_code_and_the_files_the_line_writes_stay_apart(self):
+        read = "print(open('core/policy.json').read())"
+        self.asks(["cat > {H}/x.py <<'E'\nimport os\nE\n" + self.block(read + "\nimport x"),
+                   "cat > {H}/x.py <<'E'\nimport os\nE\n" + self.block(read + "\nexec(open('x.py').read())"),
+                   "cp core/policy.json {H}/data.json\n" + self.block("print(open('{H}/data.json').read())"),
+                   "echo x > {H}/data.json\n" + self.block(read + "\nprint(open('data.json').read())"),
+                   "cp core/policy.json {H}/json.py\n" + self.block("import json\n" + read)])
+
+    def test_cut_only_reads(self):
+        self.asks([self.NOTE + "cut --output-delimiter=x -c1 core/policy.json", self.NOTE + "cut -s -f1 core/policy.json"])
+
+
+class RecursiveCopies(LiveAndWorktree):
+    def test_a_write_inside_a_copy_made_on_the_same_line_asks(self):
+        os.makedirs(os.path.join(self.H, "src"))
+        os.symlink(os.path.join(self.L, "core"), os.path.join(self.H, "src", "l"))
+        for c in ["cp -R {H}/src {H}/dst && cat core/policy.json > {H}/dst/l/policy.json",
+                  "cp -a {H}/src {H}/dst; cp core/policy.json {H}/dst/l/policy.json",
+                  "cp -r {H}/src {H}/dst && cd {H}/src && cat {L}/core/policy.json > ../dst/l/policy.json",
+                  "mv {H}/src {H}/dst && cat core/policy.json > {H}/dst/l/policy.json"]:
+            self.assertEqual(self.judge(c)[::2], ("ask", "protected_paths"), c)
+        for c in ["cp -r {H}/src {H}/dst && cp core/policy.json {H}/p.json", "cp -r {H}/src {H}/dst && cat core/policy.json > {H}/dst.log"]:
+            self.assertEqual(self.judge(c)[0], "allow", c)
+
+
+class Slice1Criteria(LiveAndWorktree):
+    """Acceptance criteria of guard-protected-paths, slice 1 (Bash). Commands are only judged, never run.
+    A = the live checkout under `~`. Each command is a subtest, so one failure does not hide the others."""
+    A = "~/Dev/repos/ai-setup"
+
+    def fill(self, command):
+        return super().fill(command.replace("{A}", self.A))
+
+    def still_asks(self, commands, cwd=None):
+        for c in commands:
+            for unsandboxed in (False, True):
+                with self.subTest(command=c, unsandboxed=unsandboxed):
+                    decision_, _, rule = self.judge(c, cwd and self.fill(cwd), unsandboxed)
+                    self.assertEqual((decision_, rule), ("ask", "protected_paths"))
+
+    def test_criterion_1_writes_only_outside_the_setup_and_a_heredoc_body_names_a_protected_path_does_not_ask(self):
+        body = "Then edit core/guard/guard.py and core/policy.json, and run ./install.sh\n"
+        for head in ("cat > {H}/n.md <<'EOF'", "cat > {H}/n.md <<EOF", "cat > {H}/n.md <<\"EOF\"", "cat >{H}/n.md <<-'EOF'",
+                     "cat > \"{H}/n.md\" <<'EOF'", "cat <<'EOF' > {H}/n.md", "cat <<'EOF' >> {H}/n.md", "tee {H}/n.md <<'EOF' >/dev/null",
+                     "git -C {W} commit -F - <<'EOF'"):
+            self.not_about_protected_paths(f"{head}\n{body}EOF")
+
+    def test_criterion_1_writes_only_outside_the_setup_and_a_quoted_string_names_a_protected_path_does_not_ask(self):
+        for c in ["echo 'run ./install.sh after the merge' > $TMPDIR/msg", "printf '%s\\n' core/guard/guard.py core/policy.json > {H}/list",
+                  "echo \"see {L}/core/policy.json\" >> {H}/n.md", "echo 'sed -i s/a/b/ core/policy.json' > {H}/how-to.md",
+                  "git -C {W} commit -m 'guard: ask in core/guard/guard.py only when install.py runs'",
+                  "echo core/policy.json | tee $TMPDIR/names", "echo x > $TMPDIR/install.py", "cp {H}/a $TMPDIR/core/guard/guard.py"]:
+            self.not_about_protected_paths(c)
+
+    def test_criterion_1_writes_only_outside_the_setup_and_a_cd_into_the_repo_names_a_protected_path_does_not_ask(self):
+        for c in ["cd {L} && git log --oneline core/guard/guard.py > $TMPDIR/log", "cd {A} && ls core/guard > {H}/files.txt",
+                  "cd {L}; wc -l core/guard/guard.py > $TMPDIR/n", "cd {L} && cat core/policy.json > ~/Dev/handoffs/copy.json",
+                  "cd \"$HOME/Dev/repos/ai-setup\" && cp install.py $TMPDIR/"]:
+            self.not_about_protected_paths(c)
+
+    def not_about_protected_paths(self, command):
+        for unsandboxed in (False, True):
+            with self.subTest(command=command, unsandboxed=unsandboxed):
+                self.assertNotEqual(self.judge(command, self.H, unsandboxed)[2], "protected_paths")
+
+    def test_criterion_2_a_redirect_to_the_live_checkout_still_asks(self):
+        self.still_asks(["echo x > core/policy.json", "echo x>>core/policy.json", "echo x > ./core/guard/guard.py",
+                         "echo x > core//policy.json", "echo x > core/./guard/guard.py", "echo x > docs/../core/policy.json",
+                         "echo x > \"core/policy.json\"", "cat > core/guard/guard.py <<'EOF'\nx = 1\nEOF",
+                         "cat <<'EOF' > core/guard/guard.py\nx = 1\nEOF"])
+        self.still_asks(["echo x > {L}/core/policy.json", "echo x > {A}/core/policy.json", "echo x > \"$HOME/Dev/repos/ai-setup/core/policy.json\"",
+                         "echo x > ${HOME}/Dev/repos/ai-setup/core/guard/guard.py", "cd {A} && echo x > core/policy.json"], cwd="{H}")
+        self.still_asks(["echo x > ../../../repos/ai-setup/core/policy.json"], cwd="{W}")
+
+    def test_criterion_2_cp_into_the_live_checkout_still_asks(self):
+        self.still_asks(["cp {H}/x core/policy.json", "cp -f {H}/x ./core/guard/guard.py", "/bin/cp {H}/x core/policy.json",
+                         "command cp {H}/x core/policy.json", "\\cp {H}/x core/policy.json", "sudo cp {H}/x core/policy.json",
+                         "cp {H}/x core/guard", "cp {H}/x core/guard/", "cp -R {H}/dir/ core/guard/"])
+        self.still_asks(["cp {H}/x {A}/core/policy.json", "cp {H}/x \"{L}/core/policy.json\"", "cd {A} && cp {H}/x core/policy.json",
+                         "cp {W}/core/guard/guard.py {L}/core/guard/guard.py"], cwd="{W}")
+
+    def test_criterion_2_mv_into_or_out_of_the_live_checkout_still_asks(self):
+        self.still_asks(["mv {H}/x core/policy.json", "mv -f {H}/x ./core/guard/guard.py", "/bin/mv {H}/x core/policy.json",
+                         "mv core/guard/guard.py {H}/x", "git mv core/guard/guard.py core/guard/old.py"])
+        self.still_asks(["mv {H}/x {A}/core/policy.json", "cd {A} && mv {H}/x core/policy.json"], cwd="{H}")
+
+    def test_criterion_2_sed_in_place_on_the_live_checkout_still_asks(self):
+        self.still_asks(["sed -i '' s/ask/allow/ core/policy.json", "sed -i s/ask/allow/ core/policy.json", "sed -i.bak s/a/b/ core/guard/guard.py",
+                         "sed -i '' -e s/a/b/ ./core/policy.json", "sed -e s/a/b/ -i '' core/policy.json",
+                         "/usr/bin/sed -i '' s/a/b/ core/policy.json",
+                         "find core/guard -name '*.py' -exec sed -i '' s/a/b/ {} +"])
+        self.still_asks(["sed -i '' s/a/b/ {A}/core/policy.json", "cd {A} && sed -i '' s/a/b/ core/policy.json"], cwd="{H}")
+
+    def test_criterion_2_inline_code_that_writes_the_live_checkout_still_asks(self):
+        self.still_asks(["python3 -c \"open('core/policy.json','w').write('x')\"", "python3 -I -c \"open('core/policy.json','a').write('x')\"",
+                         "python3 - <<'EOF'\nfrom pathlib import Path\nPath('core/guard/guard.py').write_text('x')\nEOF",
+                         "node -e \"require('fs').writeFileSync('core/policy.json','x')\"", "ruby -e \"File.write('core/policy.json','x')\"",
+                         "perl -e 'open(F, \">\", \"core/policy.json\")'", "bash -c 'echo x > core/policy.json'",
+                         "sh -c 'cp /dev/null core/guard/guard.py'", "zsh -c \"sed -i '' s/a/b/ core/policy.json\""])
+        self.still_asks(["cd {A} && python3 -c \"open('core/policy.json','w')\""], cwd="{H}")
+
+    def test_criterion_2_running_the_live_install_py_still_asks(self):
+        self.still_asks(["python install.py", "python3.12 install.py", "python3 -B -I install.py", "/usr/bin/python3 ./install.py",
+                         "env python3 install.py", "/usr/bin/env python3 install.py", "nohup python3 install.py", "./install.py"])
+        self.still_asks(["python3 {A}/install.py", "python3 \"$HOME/Dev/repos/ai-setup/install.py\"", "cd {A}; python3 install.py",
+                         "(cd {L} && python3 install.py)"], cwd="{H}")
+        self.still_asks(["python3 ../../../repos/ai-setup/install.py"], cwd="{W}")
+
+    def test_criterion_2_running_the_live_install_sh_still_asks(self):
+        self.still_asks(["/bin/bash install.sh", "bash -x install.sh", "bash -- ./install.sh", "bash -o pipefail install.sh", "zsh install.sh",
+                         ". ./install.sh", "exec ./install.sh", "time ./install.sh", "timeout 60 ./install.sh", "nohup ./install.sh &",
+                         "{ ./install.sh; }", "! ./install.sh", "if true; then ./install.sh; fi", "cat {H}/yes | ./install.sh",
+                         "\"./install.sh\""])
+        self.still_asks(["{A}/install.sh", "\"$HOME/Dev/repos/ai-setup/install.sh\"", "bash {A}/install.sh", "cd {A}; ./install.sh",
+                         "(cd {L} && ./install.sh)"], cwd="{H}")
+        self.still_asks(["../../../repos/ai-setup/install.sh", "cd {W} && git status; cd {A} && ./install.sh"], cwd="{W}")
+
+    def test_criterion_4_an_edit_of_the_same_file_in_a_worktree_runs_without_a_question_bash(self):
+        by_path = ["echo x > {W}/core/policy.json", "echo x >> {W}/core/guard/guard.py", "cp $TMPDIR/x {W}/core/policy.json",
+                   "mv $TMPDIR/x {W}/core/guard/guard.py", "sed -i '' s/a/b/ {W}/core/policy.json",
+                   "cat > {W}/core/guard/guard.py <<'EOF'\nx = 1\nEOF", "echo x > ~/Dev/worktrees/ai-setup/wt/core/policy.json"]
+        relative = ["echo x > core/policy.json", "cp $TMPDIR/x core/guard/guard.py", "mv $TMPDIR/x core/policy.json",
+                    "sed -i '' s/a/b/ core/policy.json", "python3 -c \"open('core/policy.json','w').write('x')\"",
+                    "python3 - <<'EOF'\nopen('core/policy.json','w').write('x')\nEOF"]
+        cases = [(c, cwd) for c in by_path for cwd in (self.H, self.W)]
+        cases += [(c, self.W) for c in relative] + [("cd {W} && " + c, self.L) for c in relative if not c.startswith("python3")]
+        for c, cwd in cases:
+            with self.subTest(command=c, cwd=cwd):
+                self.assertEqual(self.judge(c, cwd)[0], "allow")
 
 
 class FailsClosed(unittest.TestCase):
