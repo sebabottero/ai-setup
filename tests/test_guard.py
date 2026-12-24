@@ -2728,6 +2728,24 @@ class LiveInstaller(LiveAndWorktree):
                   "bash -n install.sh; git status"]:
             self.assertNotEqual(self.judge(c)[2], "protected_paths", c)
 
+    def test_an_installer_path_that_starts_with_a_substitution_asks(self):
+        for c in ["$(git rev-parse --show-toplevel)/install.sh", "$(pwd)/install.sh", "`pwd`/install.sh", "bash $(pwd)/install.sh",
+                  "bash `pwd`/install.sh", "python3 -I $(pwd)/install.py", "python3 -I `pwd`/install.py", "cd {L} && $(pwd)/install.sh",
+                  "$(dirname $(pwd))/ai-setup/install.sh", "$( (cd {L}; pwd) )/install.sh", "$(echo \")\")/install.sh", "$(echo '(')/install.sh",
+                  "$(case x in x) pwd;; esac)/install.sh", "echo '`'; `pwd`/install.sh", "# don't\n$(pwd)/install.sh",
+                  "SUB=$TMPDIR; $(pwd)/install.sh", "bash -n +o noexec ./install.sh", "sh -n +o noexec install.sh",
+                  # a quoted paren ends a substitution early for a reader that does not track quotes inside it
+                  "echo $(echo \")\"; ./install.sh)", "echo \"$(echo \")\"; ./install.sh)\"", "cat $(echo ')'; ./install.sh) x",
+                  "echo $(echo $(echo \")\"; ./install.sh))"]:
+            for unsandboxed in (False, True):
+                self.assertEqual(self.judge(c, unsandboxed=unsandboxed)[::2], ("ask", "protected_paths"), (c, unsandboxed))
+
+    def test_a_read_with_a_substitution_does_not_ask(self):
+        for c in ["cat $(git rev-parse --show-toplevel)/install.sh", "ls -l $(pwd)/install.sh", "grep -n x `pwd`/install.sh",
+                  "wc -l $(pwd)/install.py | tail -1", "echo \"$(date)\"; head -5 $(pwd)/install.sh", "git log -1 $(git rev-parse HEAD) -- install.sh",
+                  "diff $(pwd)/install.sh {W}/install.sh", "bash -n $(pwd)/install.sh", "$(pwd)/install.sh --dry-run"]:
+            self.assertNotEqual(self.judge(c)[2], "protected_paths", c)
+
     def test_a_dry_run_or_a_worktree_copy_is_not_the_live_installer(self):
         for c in ["./install.sh --dry-run", "python3 -I install.py --dry-run", "bash install.sh --only core --dry-run", "cd {W} && ./install.sh",
                   "{W}/install.sh", "cd {W} && python3 -I install.py", "bash -n install.sh", "python3 -m py_compile install.py",

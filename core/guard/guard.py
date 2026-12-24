@@ -620,6 +620,55 @@ def _only_takes_text(command):
     return True
 
 
+def _substitution_end(text, start):
+    """Where the backtick or `$( )` that opens at `start` ends, or None when it does not."""
+    if text[start] == "`":
+        i = start + 1
+        while i < len(text) and text[i] != "`":
+            i += 2 if text[i] == "\\" else 1
+        return i + 1 if i < len(text) else None
+    i, depth, quote = start + 2, 1, None
+    while i < len(text) and depth:
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        else:
+            depth += (c == "(") - (c == ")")
+        i += 1
+    if depth:
+        return None
+    # the `)` of a case pattern or of a comment closes nothing: unsure, so the substitution runs to the last one
+    return text.rfind(")") + 1 if re.search(r"\bcase\b|#", text[start:i]) else i
+
+
+def _hide_substitutions(text, quotes, bodies):
+    """`text` with each substitution replaced by a variable, so a path built on one stays one word: `$(pwd)/x` -> `$__sub/x`.
+    What each one holds is added to `bodies`. `quotes`: leave what single quotes hold. A comment can mislead that reading,
+    so live_installer takes both."""
+    out, last, i, quote = [], 0, 0, None
+    while i < len(text):
+        c = text[i]
+        opens = quote != "'" and (c == "`" or text.startswith("$(", i))
+        end = _substitution_end(text, i) if opens else None
+        if end:
+            bodies.append(text[i + (1 if c == "`" else 2):end - 1])
+            out += [text[last:i], "$__sub"]
+            i = last = end
+            continue
+        if c == "\\" and quote != "'":
+            i += 1
+        elif c == quote:
+            quote = None
+        elif quotes and not quote and c in "'\"":
+            quote = c
+        i += 1
+    return "".join(out) + text[last:]
+
+
 def live_installer(command, policy, cwd):
     """The live install.py / install.sh that the command runs without --dry-run (in that same simple command), or None.
     Running it changes the live setup, so it asks inside the sandbox too. A relative script in a folder that cannot be
@@ -627,11 +676,23 @@ def live_installer(command, policy, cwd):
     text, inner = split_code(command)  # without the heredoc bodies that are only text
     patterns = protected_patterns(policy)
     about_setup = cwd == ROOT or cwd.startswith(ROOT + "/") or os.path.basename(ROOT) in command
-    for part in (text, *inner):
+
+    def clean(part):
         # a syntax check runs nothing. Only a whole plain word goes with it: taking a quote would move where a string ends
-        part = re.sub(r"""(?<![\w./-])(?:bash|sh|zsh)[ \t]+-n[ \t]+[^\s;&|<>()`'"\\]+(?=[\s;&|<>)]|$)""", " ", part)
-        part = expand_assigned(part)
-        text_only = _only_takes_text(part)
+        part = re.sub(r"""(?<![\w./-])(?:bash|sh|zsh)[ \t]+-n[ \t]+(?![-+])[^\s;&|<>()`'"\\]+(?=[\s;&|<>)]|$)""", " ", part)
+        return expand_assigned(part)
+
+    parts, todo = [], [text, *inner]
+    for whole in todo:  # grows: what a substitution holds is judged on its own, however deep
+        bodies = []
+        aware, blind = _hide_substitutions(whole, True, bodies), _hide_substitutions(whole, False, bodies)
+        todo += [body for body in dict.fromkeys(bodies) if body not in todo]
+        # the hidden copies are extra passes, never instead of the text: they can only add an ask
+        first = clean(whole)
+        # with its substitutions judged apart, a line that only takes text needs no guesses (no comment or case to misread)
+        parts.append((first, _only_takes_text(first) or not re.search(r"#|\bcase\b", whole) and _only_takes_text(clean(aware))))
+        parts += [(copy, _only_takes_text(copy)) for copy in map(clean, (aware, blind)) if copy != first]
+    for part, text_only in parts:
         for seg, here in segments_in(part, cwd):
             if text_only and not seg.real:
                 continue  # guessed from a quoted argument
