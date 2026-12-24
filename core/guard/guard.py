@@ -685,12 +685,12 @@ def live_installer(command, policy, cwd):
     parts, todo = [], [text, *inner]
     for whole in todo:  # grows: what a substitution holds is judged on its own, however deep
         bodies = []
-        aware, blind = _hide_substitutions(whole, True, bodies), _hide_substitutions(whole, False, bodies)
+        aware, blind = _hide_substitutions(whole, True, bodies), _hide_substitutions(whole, False, [])  # blind: a copy only, what it finds does not run
         todo += [body for body in dict.fromkeys(bodies) if body not in todo]
         # the hidden copies are extra passes, never instead of the text: they can only add an ask
         first = clean(whole)
         # with its substitutions judged apart, a line that only takes text needs no guesses (no comment or case to misread)
-        parts.append((first, _only_takes_text(first) or not re.search(r"#|\bcase\b", whole) and _only_takes_text(clean(aware))))
+        parts.append((first, _only_takes_text(first) or not re.search(r"#|\bcase\b|\$['{]", whole) and _only_takes_text(clean(aware))))
         parts += [(copy, _only_takes_text(copy)) for copy in map(clean, (aware, blind)) if copy != first]
     for part, text_only in parts:
         for seg, here in segments_in(part, cwd):

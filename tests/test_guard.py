@@ -2736,15 +2736,25 @@ class LiveInstaller(LiveAndWorktree):
                   "SUB=$TMPDIR; $(pwd)/install.sh", "bash -n +o noexec ./install.sh", "sh -n +o noexec install.sh",
                   # a quoted paren ends a substitution early for a reader that does not track quotes inside it
                   "echo $(echo \")\"; ./install.sh)", "echo \"$(echo \")\"; ./install.sh)\"", "cat $(echo ')'; ./install.sh) x",
-                  "echo $(echo $(echo \")\"; ./install.sh))"]:
+                  "echo $(echo $(echo \")\"; ./install.sh))",
+                  # $'..' and ${..} can also end a substitution early
+                  "echo \"$(echo $'\\')'; ./install.sh)\"", "echo \"$(echo ${x:-)}; ./install.sh)\""]:
             for unsandboxed in (False, True):
                 self.assertEqual(self.judge(c, unsandboxed=unsandboxed)[::2], ("ask", "protected_paths"), (c, unsandboxed))
 
     def test_a_read_with_a_substitution_does_not_ask(self):
         for c in ["cat $(git rev-parse --show-toplevel)/install.sh", "ls -l $(pwd)/install.sh", "grep -n x `pwd`/install.sh",
                   "wc -l $(pwd)/install.py | tail -1", "echo \"$(date)\"; head -5 $(pwd)/install.sh", "git log -1 $(git rev-parse HEAD) -- install.sh",
-                  "diff $(pwd)/install.sh {W}/install.sh", "bash -n $(pwd)/install.sh", "$(pwd)/install.sh --dry-run"]:
+                  "diff $(pwd)/install.sh {W}/install.sh", "bash -n $(pwd)/install.sh", "$(pwd)/install.sh --dry-run",
+                  # single quotes keep a substitution as text
+                  "grep -n '`install.sh`' docs/REFERENCE.md", "git commit -m 'docs: explain `install.sh`' -- README.md",
+                  "git log --grep='`install.sh`'", "echo '| `./install.sh` |'", "rg '`python3 -I install.py`' docs"]:
             self.assertNotEqual(self.judge(c)[2], "protected_paths", c)
+
+    def test_a_case_or_a_comment_sign_keeps_the_cautious_reading_of_a_substitution(self):
+        # no installer runs here: with a `case` or a `#` the end of a substitution is unsure, so the guesses still count
+        for c in ["cat \"$(case x in x) echo y;; esac)\" ./install.sh", "git log --grep='#12' $(git rev-parse HEAD) -- install.sh"]:
+            self.assertEqual(self.judge(c)[2], "protected_paths", c)
 
     def test_a_dry_run_or_a_worktree_copy_is_not_the_live_installer(self):
         for c in ["./install.sh --dry-run", "python3 -I install.py --dry-run", "bash install.sh --only core --dry-run", "cd {W} && ./install.sh",
