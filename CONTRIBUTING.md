@@ -23,6 +23,18 @@ python3 -I -m unittest discover -s tests
 - **Update the docs** that mention the thing you changed (`README.md`, `docs/cheatsheet.html`). Every change to ai-setup (rules, agents, skills, policy) updates the cheatsheet in the same commit.
 - **No secrets** in code, tests or fixtures.
 
+## Design rules for rules, agents and skills
+Follow these when you add or change one.
+
+1. A new piece names the failure it prevents (a real ticket, log or finding). No evidence: do not add it.
+2. Prune one piece at a time, when the model changes or the logs show it no longer finds anything. Security and permissions are not pruned this way.
+3. A self-check is fine, but it is not the grade: a person or another agent gives it. Pay for an extra reviewer only where the model alone is not reliable.
+4. Fix the deliverable and how it is checked, not the path, unless a tool reads the format.
+5. Judgement by default. "Always / never" only for security, data loss, external effects and explicit user preferences.
+6. Write only what the model cannot infer from the repo: gotchas, opinions, preferences.
+7. One home per instruction. If it belongs to a tool, put it in the tool's description or error message. A safety limit may be repeated where an agent starts without the main rules.
+8. Load late and show: a short `SKILL.md`, detail in files read when needed; a template, test or mockup beats prose.
+
 ## README and GitHub About
 The README sells the repo to a stranger in under a minute. `tests/test_readme.py` checks the mechanical parts.
 - **Order:** title and badges · one benefit line + one line of promise · demo GIF · Why use it · Quick start · What you get · Is it for you? · Limits · Documentation · License.
