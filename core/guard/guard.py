@@ -1304,7 +1304,7 @@ LOCAL_FILES = ["*.env", ".env.*", "*.pem", "*.key", "*.p12", "*.p8", "*.pfx", "*
                "credentials.json", "*.tfvars", "*.tfstate", "*.local.json"]  # git usually ignores them: no way back
 MOVES = re.compile(r"(?<![\w-])(?:g?mv|g?ln|zmv|rsync|move|rename\w*|replace)(?![\w./-])")  # a repo may be moved or linked into the target before the rm runs
 # what can make a relative path name another folder than the one the guard follows
-ELSEWHERE = re.compile(r"(?<![\w.-])(?:env|sudo|eval|CDPATH|source|-execdir|-okdir)(?![\w-])|(?:^|[\s;&|({])\.[ \t]+[^\s;&|)-]")
+ELSEWHERE = re.compile(r"(?<![\w.-])(?:env|sudo|eval|CDPATH|source|-execdir|-okdir)(?![\w-])|(?:^|[\s;&|({])\.[ \t]+(?:--[ \t]|[^\s;&|)-])")
 
 
 def sessions_dir():
@@ -1354,7 +1354,7 @@ def _zone_target(target, here, line, policy, until):
         return False
     path = os.path.expanduser(target)
     if not os.path.isabs(path):
-        if here is None or ELSEWHERE.search(line) or CD_WORD.search(line) and re.search(r"[()`]", line):  # a subshell's cd moves nothing
+        if here is None or ELSEWHERE.search(line) or CD_WORD.search(line) and re.search(r"[()`]|(?:&&|\|\|?&?)[ \t]*\n", line):  # a cd in a subshell, or one the shell may skip
             return False
         path = os.path.join(here, path)
     path = os.path.normpath(path)

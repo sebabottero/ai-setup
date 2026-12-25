@@ -675,9 +675,16 @@ class RmZones(ZoneCase):
                            f"echo `true; cd {z}; ls`; rm x", f"cat <(true; cd {z}; ls); rm x", f"(true; cd {z} && true) && rm x"], cwd=self.out)
         self.check("allow", [f"cd {z}; rm x", f"(true; cd {z}; true); rm {z}/x"], cwd=self.out)
 
+    def test_a_cd_on_the_line_after_an_operator_is_not_believed(self):  # the shell may skip it
+        self.both("x")
+        z = self.z
+        self.check("ask", [f"true ||\ncd {z}\nrm -rf x", f"false &&\ncd {z}\nrm -rf x", f"true |\ncd {z}\nrm -rf x",
+                           f"true || \n\ncd {z}\nrm -rf x", f"true |&\ncd {z}\nrm -rf x"], cwd=self.out)
+        self.check("allow", [f"cd {z}\nrm -rf x", f"cd {z} && rm x\nls"], cwd=self.out)
+
     def test_a_dot_source_anywhere_a_command_can_start_asks(self):
         self.make("x")
-        self.check("ask", ["FOO=1 . f; rm x", "time . f; rm x", "! . f; rm x", "if . f; then rm x; fi"])
+        self.check("ask", [". -- ./f; rm x", "FOO=1 . f; rm x", "time . f; rm x", "! . f; rm x", "if . f; then rm x; fi"])
         self.check("allow", ["find . -name y; rm x", "ls .; rm x", "ls .\nrm x"])
 
     def test_a_line_that_moves_or_links_asks(self):
