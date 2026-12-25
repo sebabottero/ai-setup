@@ -36,13 +36,17 @@ def skill_files():
 
 
 class OneFlow(unittest.TestCase):
-    """Criterion 1: given any ticket there is one flow; `ticket-flow lite <ticket>` is accepted and changes nothing."""
+    """Criterion 1: given any ticket there is one flow; no file mentions `ticket-flow lite`."""
 
     def setUp(self):
         self.text = read()
 
-    def test_lite_is_accepted_and_changes_nothing(self):
-        self.assertIn("`ticket-flow lite <ticket>` is still accepted and changes nothing", flat(self.text))
+    def test_no_file_mentions_lite(self):
+        for name, text in skill_files().items():
+            self.assertNotRegex(text, r"\blite\b", name)
+        for name in ("REFERENCE.md", "cheatsheet.html"):
+            with open(os.path.join(ROOT, "docs", name), encoding="utf-8") as f:
+                self.assertNotIn("ticket-flow lite", flat(f.read()), name)
 
     def test_there_are_no_modes(self):
         self.assertNotIn("## Modes", self.text)
@@ -112,6 +116,27 @@ class Removed(unittest.TestCase):
         stage = flat(section(read(), "## 3 · Verify"))
         self.assertIn("review_report.py log --dir <worktree> --stage 3", stage)
         self.assertIn("(`header` keeps earlier rounds", stage)
+
+
+def agent(name):
+    with open(os.path.join(ROOT, "core", "agents", name), encoding="utf-8") as f:
+        return flat(f.read())
+
+
+class Agents(unittest.TestCase):
+    """The two agents do not repeat what the skill says. Wording checks only."""
+
+    def test_flow_ticket_leaves_one_writer_and_parallel_reads_to_the_skill(self):
+        text = agent("flow-ticket.md")
+        for gone in ("one writer per ticket", "parallel only for what reads"):
+            self.assertNotIn(gone, text)
+        self.assertIn("read-only agents (explore, plan, sub-review, leaf-verify) need no worktree", text)
+        self.assertIn("reads (exploration, reviews, checks) run in parallel, nothing else does", flat(read()))
+
+    def test_sub_tester_asks_for_edge_cases_and_error_paths_in_one_line(self):
+        text = agent("sub-tester.md")
+        self.assertIn("- feature: happy path, edge cases and error paths.", text)
+        self.assertNotIn("concurrency", text)
 
 
 class Flow(unittest.TestCase):

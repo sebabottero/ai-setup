@@ -1,4 +1,4 @@
-# Stage 3 security review (read only when stage 3 triggers it)
+# Stage 3 security review (read at every stage 3: whether it runs and how)
 
 Read-only: it never edits files; `git add -N` only marks new files in the index. Only `sub-review` writes the report.
 
@@ -25,4 +25,4 @@ At Gate 1 the allowlist counts too: a sensitive path in it turns the security re
 - Receipt line: `security review: ran (trigger: path|judgment|tier) · findings: <counts per severity>`, or `security review: skipped (no sensitive path)`.
 
 ## Re-run
-Round 2 and the stage 4 re-review run it again only if the fix diff touches a sensitive path or the earlier round had a `blocking` or `major` row whose `problem` starts with `security:`.
+Round 2 and the stage 4 re-review run it again only if the fix diff touches a sensitive path or an earlier round had a `blocking` or `major` row whose `problem` starts with `security:`.

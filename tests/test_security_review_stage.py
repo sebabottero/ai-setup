@@ -31,32 +31,48 @@ class SkillStage3(unittest.TestCase):
         self.text = read("SKILL.md")
         self.stage = flat(section(self.text, "## 3 · Verify"))
 
+    def test_stage_3_reads_security_md_every_time(self):
+        self.assertIn("**security review:** read `security.md` at every stage 3, to decide whether it runs and how.",
+                      self.stage)
+        first = read("security.md").splitlines()[0].lower()
+        self.assertIn("read at every stage 3", first)
+
+    def test_stage_3_does_not_repeat_security_md(self):
+        for gone in ("tier is high", "git diff --name-only", "in doubt", "turn 1", "turn 2", "security review: ran",
+                     "security review: skipped", "security review: not run"):
+            self.assertNotIn(gone, self.stage)
+
     def test_trigger_is_high_tier_or_a_sensitive_path(self):
-        for needle in ("**security review** (read-only; sensitive paths and details: `security.md`)",
-                       "when tier is high or `git diff --name-only` hits a sensitive path"):
-            self.assertIn(needle, self.stage)
+        text = flat(read("security.md"))
+        for needle in ("tier high (repo's `agents.md` \"risk tiers\"): run it, trigger `tier`",
+                       "`git diff --name-only` matches a sensitive path: run it, trigger `path`"):
+            self.assertIn(needle, text)
 
     def test_sequencing_turn_1_then_turn_2(self):
-        self.assertIn("turn 1: `leaf-verify` ‖ security review; turn 2: `sub-review` with findings (no review: `sub-review` runs in turn 1)", self.stage)
+        self.assertIn("turn 1: `leaf-verify` ‖ the security review. turn 2: `sub-review`, with the findings in its brief. "
+                      "with no security review, `sub-review` runs in turn 1 with `leaf-verify`", flat(read("security.md")))
 
     def test_judgment_when_no_path_matches(self):
-        self.assertIn("no hit: judge the diff; in doubt, run it", self.stage)
+        self.assertIn("no match: read the diff against the categories; when in doubt, run it", flat(read("security.md")))
 
     def test_receipt_lines(self):
-        self.assertIn("security review: ran (trigger: path|judgment|tier) · findings: <counts per severity>", self.stage)
-        self.assertIn("security review: skipped (no sensitive path)", self.stage)
+        text = flat(read("security.md"))
+        self.assertIn("security review: ran (trigger: path|judgment|tier) · findings: <counts per severity>", text)
+        self.assertIn("security review: skipped (no sensitive path)", text)
 
     def test_tool_without_the_skill_says_so_in_the_receipt(self):
-        self.assertIn("/security-review", self.stage)
-        self.assertIn("security review: not run (no /security-review)", self.stage)
+        text = flat(read("security.md"))
+        self.assertIn("/security-review", text)
+        self.assertIn("security review: not run (no /security-review)", text)
 
     def test_a_sensitive_path_turns_the_security_review_on_at_gate_1(self):
         gate = flat(section(self.text, "## ⛔ GATE 1"))
         self.assertIn("high risk, or the allowlist or diff touches a sensitive path (`security.md`)", gate)
 
     def test_stage_4_has_the_rerun_rule(self):
-        self.assertIn("security review: re-run only if the fix diff touches a sensitive path or an earlier `security:` row was blocking/major.",
-                      flat(read("post-pr.md")))
+        text = flat(read("post-pr.md"))
+        self.assertIn("security review: `security.md` (\"re-run\") says whether it runs again.", text)
+        self.assertNotIn("sensitive path", text)
 
 
 class SecurityMd(unittest.TestCase):
@@ -97,7 +113,7 @@ class SecurityMd(unittest.TestCase):
 
     def test_rerun_rule(self):
         for needle in ("round 2", "stage 4", "fix diff touches a sensitive path",
-                       "a `blocking` or `major` row whose `problem` starts with `security:`"):
+                       "an earlier round had a `blocking` or `major` row whose `problem` starts with `security:`"):
             self.assertIn(needle, self.text)
 
 

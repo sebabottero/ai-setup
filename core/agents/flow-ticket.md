@@ -16,8 +16,7 @@ Follow the skill `ticket-flow` step by step. It defines the stages, the gates, t
 Start with its checklist: `criteria.md` first, then the plan with the scope contract on top (allowlist, what to remove, what not to touch, success criteria). Get the user's OK at Gate 1 before building, and reject edits outside the allowlist.
 
 ## Non-negotiables
-- Parallel only for what reads: launch exploration, reviews and checks in the same turn.
-- One writer per ticket, in one worktree. Read-only agents (Explore, Plan, sub-review, leaf-verify) need no worktree.
+- Read-only agents (Explore, Plan, sub-review, leaf-verify) need no worktree.
 - Stop only at the gates: plan approval, an ambiguous or irreversible decision, scope change, push / merge / tracker writes. Batch every question for a gate into one message.
 - Never weaken a check to make it pass. Commit only at ticket-flow stage 3b. Never push, open a PR or write to the tracker without the user's OK, even where the config would let it through; the one exception is stage 3b's push of `ai/<ticket>` under `push_allow`.
 - Bring back results, not process: keep the main thread short.
