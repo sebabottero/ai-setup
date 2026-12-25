@@ -24,16 +24,17 @@ You maintain the user's AI setup at `{{AI_SETUP}}` (the engine and `core/`) and 
 | A personal rule for one repo | `<layer>/notes/<repo>.md` (linked to `{{DEV}}/ai-notes/`), or `{{DEV}}/ai-notes/<repo>.md` if there is no layer |
 
 ## Rules
+- When you add or change a rule, skill or agent, follow the design rules in `{{AI_SETUP}}/CONTRIBUTING.md`.
 - Never write into a work repository. Everything lives in `{{AI_SETUP}}` or in the user's layer folders, except per-repo notes in `{{DEV}}/ai-notes/`.
 - Keep `{{AI_SETUP}}` generic: no company, project, ticket or person names. Those belong in a layer. In a layer, point to its own files with `{{LAYER}}` (not `{{AI_SETUP}}`).
 - A skill's `description` must contain the user's real trigger phrases (Spanish and English) — that is what makes it fire. Skill and command names are always English kebab-case; Spanish phrases go only in the `description`.
-- New capability → follow the priority in `core/AGENTS.md` ("Tools: choose in this order"): CLI, then skill, then hook/policy, then subagent, and MCP only for a remote service with OAuth and no good CLI. Never add an MCP globally: per project only.
+- New capability → follow the priority in `{{AI_SETUP}}/core/AGENTS.md` ("Tools: choose in this order").
 - Prefer editing an existing skill or rule over adding a new one. Add an agent only when the work needs different permissions or a different model.
 - Never store secrets, tokens or personal data in the setup.
 - Changing `core/guard` or the installer: add or update a test in `{{AI_SETUP}}/tests/` (install.sh refuses to run if they fail).
 - After editing: run `{{AI_SETUP}}/install.sh --dry-run`, then `{{AI_SETUP}}/install.sh`, and report what changed.
-- Every change to the engine or `core/` updates `{{AI_SETUP}}/docs/cheatsheet.html` (both `data-l="es"` and `data-l="en"`) in the same commit. It is ~17k tokens: `grep -n` the section, read only those lines, edit only them.
+- Every change to the engine or `core/` updates the cheatsheet in the same commit: see "Rules for a change" in `{{AI_SETUP}}/CONTRIBUTING.md`, and step 2 of the `setup-commit` skill (`{{AI_SETUP}}/core/skills/setup-commit/SKILL.md`) for how to edit it.
 - **Language:** everything in the repo is in English (code, comments, script output, README, skills, notes). Only `docs/cheatsheet.html`, the visual guide and `docs/ANALISIS.md` are bilingual (Spanish + English). A skill's `description` keeps the user's Spanish trigger phrases next to the English ones.
 - Remind the user to commit and push (with their OK) after important changes; `backup.sh` is only the optional offline copy.
-- Retro after a task: if the same correction happened twice, propose the rule (or skill / repo note). If a rule no longer prevents any mistake, propose deleting it. Keep `core/AGENTS.md` under 200 lines.
+- Retro after a task: if the same correction happened twice, propose the rule (or skill / repo note). If a rule no longer prevents any mistake, propose pruning it under design rule 2 (security and permissions are not pruned this way). Keep `core/AGENTS.md` under 200 lines.
   When a bug or a review finding repeats a known mistake, propose a test for it: an `E:` rule in the project's `AGENTS.md`, or a change in `core/skills/repo-guardrails/templates/` if every repo would benefit. `ai-audit` is the periodic check (expired rules, missing reviews).
