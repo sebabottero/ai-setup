@@ -9,7 +9,7 @@ A regex over shell text is a seatbelt, not a wall: obfuscated commands (base64, 
 script) get through. The OS sandbox (Claude: core/policy.json "sandbox") is the wall; this adds the asks the
 sandbox cannot express, like "commit needs my OK".
 """
-import ast, builtins, datetime, fnmatch, json, os, re, shlex, subprocess, sys, time
+import ast, builtins, datetime, fnmatch, json, os, re, shlex, signal, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 POLICY = os.path.join(ROOT, "build", "policy.json")  # composed by install.py from the installed layers
@@ -45,7 +45,7 @@ INLINE_CODE = re.compile(r"\b(?:python3?|node|ruby|perl)\s+(?:(?:-\S+\s+)*-[ce]\
 RUNS_COMMANDS = re.compile(r"subprocess|\bos\.(?:system|popen|exec\w*|spawn\w*)|child_process|execSync|spawnSync|\bsystem\(|\bpopen\(|\bexec\(")
 # risk shown at the start of every ask / deny reason, by the rule that decided; a rule not listed is medium.
 # The guard only labels what it asks about, so there is no low: an allowed command carries no label.
-HIGH_RISK = {"outside-sandbox", "outside-sandbox-write", "secret", "secret-glob", "protected_paths", "pipe-to-shell", "rm-outside-tmp", "git push *", "git push --force*",
+HIGH_RISK = {"guard-timeout", "outside-sandbox", "outside-sandbox-write", "secret", "secret-glob", "protected_paths", "pipe-to-shell", "rm-outside-tmp", "git push *", "git push --force*",
              "git push -f*", "git reset --hard*", "git clean *", "git rebase *", "git restore *", "git checkout -- *",
              "git branch -D *", "git stash drop*", "git stash clear*", "git worktree remove*", "git update-ref*",
              "git commit-tree*", "rm -rf *", "rm -fr *", "gh pr merge*", "gh release create*", "merge-without-review", "merge-unchecked", "review-report-write"}
@@ -1299,7 +1299,7 @@ def gate_gh_merge(directory, args, policy, no_review):
 
 # --- rm inside the zones -------------------------------------------------------------------------------------------
 # `rm_zones` of a layer: folders where deleting does not ask, unless it would lose real work (a repo, a secret, the setup).
-ZONE_SECONDS = 3  # to look through the targets of the whole command line: the hook is killed at 10 s and then the command RUNS
+ZONE_SECONDS = 3  # to look through the targets of the whole command line: well inside GUARD_SECONDS
 LOCAL_FILES = ["*.env", ".env.*", "*.pem", "*.key", "*.p12", "*.p8", "*.pfx", "*.jks", "*.keystore", "id_rsa", "id_ed25519",
                "credentials.json", "*.tfvars", "*.tfstate", "*.local.json"]  # git usually ignores them: no way back
 MOVES = re.compile(r"(?<![\w-])(?:g?mv|g?ln|zmv|rsync|move|rename\w*|replace)(?![\w./-])")  # a repo may be moved or linked into the target before the rm runs
@@ -1585,9 +1585,18 @@ def strip_body_substitution(command):
 def bash(command, policy, cwd=None, depth=0, line=None, until=None):
     """(decision, reason, rule): rule names what decided (a policy pattern or a check), never the command. `line` (the
     outermost command, with and without its quotes) and `until` (when rm stops looking) are passed on to the inner strings."""
+    global SECRETS_CHECKED, DENIED
     hit = secret(command, policy) or secret_after_cd(command, policy, cwd)
+    denied = lambda word: ("deny", f"'{word}' is a secret (policy: deny_files / deny_home_dirs)", "secret")
     if hit and hit[0] == "deny":
-        return "deny", f"'{hit[1]}' is a secret (policy: deny_files / deny_home_dirs)", "secret"
+        DENIED = denied(hit[1])
+        return DENIED
+    if not depth:
+        for m in INNER.finditer(command):  # bash -c 'cd ~ && cat .ssh/x' shows its secret only from inside: look before anything slow
+            inner = secret_after_cd(m.group(2) if m.group(1) else m.group(4), policy, cwd)
+            if inner and inner[0] == "deny":
+                DENIED = denied(inner[1])  # kept for a time-out; in time, the checks below decide as always
+        SECRETS_CHECKED = True  # the whole text has been read for secrets
     if hit:
         return "ask", f"'{hit[1]}' could expand to a secret file: confirm", "secret-glob"
     target = protected(command, policy, cwd)
@@ -1613,6 +1622,7 @@ def bash(command, policy, cwd=None, depth=0, line=None, until=None):
         found.append(("ask", f"'{written}' is a review report: only sub-review writes those, confirm", "review-report-write"))
     gated = merge_gate(command, policy, cwd) if re.search(r"\b(?:merge|pull)\b", command) else []  # only merges and pulls: a bug here touches no other command
     found += gated
+    DENIED = DENIED or next((f for f in gated if f[0] == "deny"), None)
     for seg, here in segments_in(expand_assigned(command), cwd):
         is_rm, outside = rm_outside_tmp(seg)
         if xargs_rm(seg):
@@ -1905,7 +1915,7 @@ RUNS_STDIN = r"(?:\S*/)?(?:python[\d.]*|node|ruby|perl|bash|sh|zsh)"
 LINT = re.compile(r"python3?\s+(?:-\S+\s+)*-m\s+(?:py_compile|pyflakes|flake8|pylint|black|ruff|mypy|pytest|compileall)\b|\b(?:bash|sh|zsh)\s+-n\b|\bnode\s+--check\b")
 READ_VERBS = {"sort", "uniq", "awk", "gawk", "cut", "du", "file", "stat", "find", "tr", "od", "xxd"}  # reads, unless UNSAFE_READ says they write
 UNSAFE_READ = re.compile(r"\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls|o)\b|--output|system\(|>\s*[\"'$/~]|\|\s*[\"']")
-CI_TIMEOUT = 6  # seconds for ALL the gh calls of one decision: the PreToolUse hook is killed at 10, and a hook that times out lets the merge run
+CI_TIMEOUT = 6  # seconds for ALL the gh calls of one decision: under GUARD_SECONDS, so a slow gh is a deny that says why
 MIN_LEFT = 0.3  # less than this is left of the budget: not worth starting a call
 
 
@@ -1939,6 +1949,40 @@ def autonomous_on(session):
         return bool(path) and os.path.isfile(path) and time.time() - os.path.getmtime(path) < MARKER_TTL
     except OSError:
         return False
+
+
+# The hook is killed at 10 s; a guard that takes longer has not judged the command, so it stops itself before that and says so.
+GUARD_SECONDS = 8
+SECRETS_CHECKED, DENIED = False, None  # how far judge() got, for a decision cut short
+CLOCK = False
+
+
+class TooSlow(BaseException):
+    """Not an Exception: no `except Exception` on the way up may swallow it."""
+
+
+def _ring(signum, frame):
+    if CLOCK:
+        raise TooSlow()
+
+
+def clock(seconds):
+    """Raise TooSlow in `seconds`, and every second after in case one is lost inside a callback; 0 turns it off."""
+    global CLOCK
+    CLOCK = bool(seconds)
+    signal.setitimer(signal.ITIMER_REAL, seconds, 1 if seconds else 0)
+
+
+def too_slow(alone):
+    """(decision, reason, rule) when time ran out; `alone`: autonomous mode, where nobody reads an ask."""
+    if DENIED:
+        return DENIED
+    why = f"the guard could not judge this command in {GUARD_SECONDS} s"
+    if not SECRETS_CHECKED:
+        return "deny", f"{why}, not even whether it reads a secret", "guard-timeout"
+    if alone:
+        return "deny", f"{why}, and nobody is watching in autonomous mode", "guard-timeout"
+    return "ask", f"{why}: read it before you confirm", "guard-timeout"
 
 
 def decisions_path(session, policy=None):
@@ -2395,10 +2439,14 @@ def looks_like_path(word):
 
 def redact(command):
     """The command as it goes into the action log: secret-looking values replaced by ***, one line, at most 240 chars."""
+    cut = len(command) > 2000  # the patterns are quadratic: a long command must not outlive the hook here
+    if cut:
+        command = command[:2000]
+        command = command[:max(map(command.rfind, " \t\n")) + 1]  # drop the word the cut split: part of a key matches no pattern
     text = SECRET_VALUE.sub(lambda m: (m.group(1) + "***") if m.group(1) else "***", command)
     text = re.sub(r"\b[A-Za-z0-9+/_.-]{40,}={0,2}", lambda m: m.group(0) if looks_like_path(m.group(0)) else "***", text)
     text = " ; ".join(l.strip() for l in text.splitlines() if l.strip())
-    return text if len(text) <= 240 else text[:237] + "..."
+    return text if len(text) <= 240 and not cut else text[:237] + "..."
 
 
 def notable(event, policy, decision, rule):
@@ -2452,37 +2500,47 @@ def write_action_line(session, risk, what, rule, text):
         pass
 
 
-def log_action(event, decision, risk, rule, reason=""):
-    """One line per notable command in AI_SETUP_ACTIONS_LOG (default <dev_root>/logs/actions.log; "off" disables): time,
-    session, risk, what happened (ran / asked / denied), rule, redacted command. The task receipt reads it.
-    Later lines with the same session and command may say how an ask ended: approved / declined / unknown (outcomes.py)."""
-    what = {"allow": "ran", "ask": "asked"}.get(decision, decision)
-    write_action_line(event.get("session"), risk, what, rule, action_text(event, reason))
-
-
 def decide(event, policy=None, log=False, outcome=None):
     """(decision, reason). log=True is for the adapters that answer a real agent; tests and callers stay quiet.
     An ask that carries a tool_use_id leaves a pending marker (outcomes.py) so a later hook can record how it ended;
     outcome="unknown" is for an adapter that never hears the answer: the ask is followed by that line at once."""
     policy = policy or load()
-    global BUDGET
-    BUDGET = Budget(CI_TIMEOUT) if autonomous_on(event.get("session")) else None  # without the marker the merge gate keeps its own limits
+    global BUDGET, SECRETS_CHECKED, DENIED
+    alone = autonomous_on(event.get("session"))
+    BUDGET = Budget(CI_TIMEOUT) if alone else None  # without the marker the merge gate keeps its own limits
+    SECRETS_CHECKED, DENIED = event.get("tool") != "bash", None
+    decision = reason = rule = auto = hit = None
     try:
-        decision, reason, rule = judge(event, policy)
-        decision, reason, rule, auto = autonomous_verdict(event, policy, decision, reason, rule)
-    finally:
-        BUDGET = None
+        try:
+            if log:  # only the adapters that answer an agent: they run in the main thread, where a signal can be handled
+                signal.signal(signal.SIGALRM, _ring)
+                clock(GUARD_SECONDS)
+            decision, reason, rule = judge(event, policy)
+            decision, reason, rule, auto = autonomous_verdict(event, policy, decision, reason, rule)
+            if log and not auto:  # an auto line replaces the "ran" line
+                hit = notable(event, policy, decision, rule)
+        finally:
+            if log:
+                clock(0)
+            BUDGET = None
+    except TooSlow:
+        clock(0)  # again: the alarm may have gone off before the line above ran
+        if decision != "deny":
+            decision, reason, rule = too_slow(alone)
+        auto, hit = None, (risk_of(decision, rule), rule)
     reason = labelled(decision, reason, rule)
     if log:
         log_decision(event.get("tool", "?"), decision, rule)
-        hit = None if auto else notable(event, policy, decision, rule)  # an auto line replaces the "ran" line
+        if auto or hit:  # a time-out logs the size only: redacting a huge command takes time too
+            text = (f"(command of {len(event.get('command', ''))} chars, not judged in time)"
+                    if rule == "guard-timeout" and event.get("tool") == "bash" else action_text(event, reason))
         if auto:
-            write_action_line(event.get("session"), auto, "auto", rule, action_text(event, reason))
-        if hit:
-            log_action(event, decision, *hit, reason)
+            write_action_line(event.get("session"), auto, "auto", rule, text)
+        if hit:  # the receipt reads it; a later line may say how an ask ended: approved / declined / unknown (outcomes.py)
+            what = {"allow": "ran", "ask": "asked"}.get(decision, decision)
+            write_action_line(event.get("session"), hit[0], what, hit[1], text)
             if decision == "ask":
                 import outcomes
-                text = action_text(event, reason)
                 if event.get("tool_use_id"):
                     outcomes.write_marker(event["tool_use_id"], event.get("session"), hit[0], hit[1], text)
                 if outcome:

@@ -1,6 +1,6 @@
 """core/guard/guard.py: what it must ask or deny, and the gaps only the OS sandbox closes."""
 from pathlib import Path
-import itertools, os, shutil, subprocess, sys, tempfile, unittest
+import itertools, os, shutil, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
 os.environ["AI_SETUP_GUARD_LOG"] = "off"  # the hook and plugin tests below run the guard for real: keep them out of ~/.ai-setup
@@ -3084,6 +3084,23 @@ class Slice1Criteria(LiveAndWorktree):
         for c, cwd in cases:
             with self.subTest(command=c, cwd=cwd):
                 self.assertEqual(self.judge(c, cwd)[0], "allow")
+
+
+class Redact(unittest.TestCase):
+    def test_a_secret_glued_to_its_option_stays_hidden(self):
+        self.assertEqual(guard.redact("curl --token=abc123 x"), "curl --token=*** x")
+
+    def test_a_huge_command_is_redacted_at_once(self):
+        start = time.monotonic()
+        text = guard.redact("echo token=abc123 " + "a-" * 100000)
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertTrue(text.startswith("echo token=***"), text)
+        self.assertLessEqual(len(text), 240)
+
+    def test_a_key_cut_by_the_limit_is_not_logged_in_part(self):
+        command = "x" * 1980 + " echo AKIA" + "Q" * 16  # the key starts inside the first 2000 chars and ends after them
+        self.assertNotIn("AKIA", guard.redact(command))
+        self.assertTrue(guard.redact(command).endswith("..."))
 
 
 class FailsClosed(unittest.TestCase):

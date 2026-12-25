@@ -162,6 +162,42 @@ class RetiredHooks(unittest.TestCase):
             self.assertEqual(f.read(), first)
 
 
+class GuardHookBlocksOnFailure(unittest.TestCase):
+    """Claude Code runs the command when a hook dies or times out, unless its entry says onFailure: block."""
+    def hooks(self, home):
+        with open(os.path.join(home, ".claude", "settings.json")) as f:
+            return [h for gs in json.load(f)["hooks"].values() for g in gs for h in g["hooks"]]
+
+    def check(self, home):
+        hooks = self.hooks(home)
+        ours = [h for h in hooks if h["command"] == 'python3 -I "$HOME/.claude/hooks/policy_guard.py"']
+        self.assertEqual([h.get("onFailure") for h in ours], ["block"])
+        self.assertEqual([h["command"] for h in hooks if "onFailure" in h], [ours[0]["command"]])
+
+    def test_a_new_install(self):
+        home = tempfile.mkdtemp()
+        self.assertEqual(install(home).returncode, 0)
+        self.check(home)
+
+    def test_an_existing_install_is_upgraded_and_the_users_hooks_stay(self):
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, ".claude"))
+        path = os.path.join(home, ".claude", "settings.json")
+        old = {"type": "command", "command": 'python3 -I "$HOME/.claude/hooks/policy_guard.py"', "timeout": 10}
+        user = [{"type": "command", "command": "my-own-hook.sh"}, {"type": "command", "command": "python3 ~/mine/policy_guard.py"}]
+        with open(path, "w") as f:
+            json.dump({"hooks": {"PreToolUse": [{"matcher": "Bash|mcp__.*", "hooks": [old, *user]}]}}, f)
+        self.assertEqual(install(home).returncode, 0)
+        self.check(home)
+        for hook in user:
+            self.assertIn(hook, self.hooks(home))
+        with open(path) as f:
+            first = f.read()
+        self.assertEqual(install(home).returncode, 0)
+        with open(path) as f:
+            self.assertEqual(f.read(), first)
+
+
 class OldScopedEditInstall(unittest.TestCase):
     """An install from before scoped approvals were removed: settings.json entries on two events and a link whose target
     `git pull` deleted."""
