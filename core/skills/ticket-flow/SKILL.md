@@ -63,13 +63,13 @@ Plus one verdict line: `Single PR (~N lines, 1 topic)` or `Split into N: signals
 ## 3 · Verify ‖ Review
 - `leaf-verify`.
 - **Security review** (read-only; sensitive paths and details: `security.md`): when tier is High or `git diff --name-only` hits a sensitive path. No hit: judge the diff; in doubt, run it. Turn 1: `leaf-verify` ‖ security review; turn 2: `sub-review` with findings (no review: `sub-review` runs in turn 1). Use `/security-review`; without it, receipt: `security review: not run (no /security-review)`. Otherwise `security review: ran (trigger: path|judgment|tier) · findings: <counts per severity>` or `security review: skipped (no sensitive path)`.
-- `sub-review` on the diff against `criteria.md` and `plan.md` when written (plus `pr-review-ticket` for a ticket). Report: `python3 -I {{AI_SETUP}}/core/guard/review_report.py` to `<dev root>/reviews/<repo>/<branch>.md` (`header` keeps earlier rounds); brief it the allowlist (if no `plan.md`) and `review_report.py log --dir <worktree> --stage 3`. If the commit has the same tree, the merge gate already takes it as fresh.
+- `sub-review` on the diff against `criteria.md` and `plan.md` when written (plus `pr-review-ticket` for a ticket). Report: `python3 -I <ai-setup>/core/guard/review_report.py` to `<dev root>/reviews/<repo>/<branch>.md` (`header` keeps earlier rounds); brief it the allowlist (if no `plan.md`) and `review_report.py log --dir <worktree> --stage 3`. If the commit has the same tree, the merge gate already takes it as fresh.
 - Failures go to the writer. **At most 2 rounds per stage, counted separately.** If the branch still has `blocking` or `major` findings after 2 review rounds, do not start round 3; ask me at the next gate, showing them.
 
 ## 3b · Commit, push and CI
 - Commit on the ticket branch, staging only allowlisted paths.
 - Open `blocking`/`major` findings or red local checks: commit, do not push; ask at Gate 2.
-- **Claude Code only:** if `push_allow` in `{{AI_SETUP}}/build/policy.json` covers `origin` + `ai/*`, push `ai/<ticket>` to origin (no force) and wait for CI (`gh run list --branch ai/<ticket>`); otherwise (OpenCode, or no `push_allow`) stop after the commit. No CI: say so.
+- **Claude Code only:** if `push_allow` in `<ai-setup>/build/policy.json` covers `origin` + `ai/*`, push `ai/<ticket>` to origin (no force) and wait for CI (`gh run list --branch ai/<ticket>`); otherwise (OpenCode, or no `push_allow`) stop after the commit. No CI: say so.
 - Red CI = a stage 3 round, in a new commit (never amend a pushed one). Gate 2 changes: fixup commit.
 - After a push: push every later fix commit the same way (no force) and check its CI again before the PR.
 

@@ -54,6 +54,7 @@
 CLI > skill (a process that repeats) > hook or `policy.json` (what must always happen) > subagent (exploration or long
 work: it brings back the result, not the process) > MCP. MCP only for a remote service with OAuth and no good CLI, and only
 per project: before proposing one, tell me which CLI or skill you ruled out and why.
+- In skills, `<dev root>` is `{{DEV}}` and `<ai-setup>` is `{{AI_SETUP}}`: write the real path in every command.
 - Install a skill from GitHub: `{{AI_SETUP}}/add-skill.sh <url> [folder] [--layer name]`, never cloned into a tool's folder.
   Then read its `SKILL.md` and scripts and tell me in 3 lines what it does and whether anything looks off (network, secrets, deleting files).
 

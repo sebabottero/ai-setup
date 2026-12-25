@@ -90,6 +90,17 @@ class Skills(unittest.TestCase):
         self.assertIn("only when there is something to report", text)
         self.assertNotIn("Cleanup: none", text)
 
+    def test_commit_and_push_follow_the_users_push_rule(self):
+        commit = flat(read("core", "skills", "setup-commit", "SKILL.md"))
+        self.assertNotIn("never push", commit)  # text and description
+        for needle in ('"commit this" alone does not push', "follow the push rule of the user's instructions",
+                       "no force, no delete, no tags", "run `git remote -v` in its own command", "wait for the ok"):
+            self.assertIn(needle, commit)
+        handoff = flat(read("core", "skills", "session-handoff", "SKILL.md"))
+        self.assertIn("commit and push follow the user's instructions; without an exception there, a push needs the user's ok", handoff)
+        for text in (commit, handoff):
+            self.assertNotIn("sebabottero", text)
+
 
 class Docs(unittest.TestCase):
     def test_reference_describes_the_short_receipt(self):
@@ -98,6 +109,24 @@ class Docs(unittest.TestCase):
         for gone in ("learnings in the receipt", "after efficiency the receipt", "action log for the receipt",
                      "shows up in the receipt", "the receipt's action log"):
             self.assertNotIn(gone, text)
+
+    def test_docs_describe_the_push_rule_and_the_skill_paths(self):
+        row = next(line for line in read("docs", "cheatsheet.html").splitlines() if "<code>setup-commit</code></td>" in line)
+        es, en = row.rsplit('<span data-l="en">', 1)  # the last cell
+        self.assertNotIn("nunca push", es)
+        self.assertNotIn("never push", en)
+        self.assertIn("regla de push de tus instrucciones", es)
+        self.assertIn("push rule of your instructions", en)
+        reference = flat(read("docs", "REFERENCE.md"))
+        for needle in ("`<dev root>`", "`<ai-setup>`", "skills are links", "`{{dev}}`",
+                       '"commit this" alone never pushes', "follows the push rule of your instructions"):
+            self.assertIn(needle, reference)
+        layer = next(line for line in read("docs", "cheatsheet.html").splitlines() if ">Write a layer outside the repo</span>" in line)
+        es, en = layer.rsplit('<span data-l="en">', 1)
+        es = es.rsplit('<span data-l="es">', 1)[1]  # the last cell only
+        for cell in (es, en):
+            self.assertIn("<code>&lt;dev root&gt;</code>", cell)
+            self.assertIn("<code>&lt;ai-setup&gt;</code>", cell)
 
     def test_cheatsheet_describes_it_in_both_languages(self):
         text = read("docs", "cheatsheet.html")
