@@ -375,11 +375,23 @@ def drop_retired_hooks(settings):
             del events[event]
 
 
+def hook_command(script):
+    return f'python3 -I "$HOME/.claude/hooks/{script}"'
+
+
 def add_hook(settings, event, matcher, script, timeout):
-    hook = {"type": "command", "command": f'python3 -I "$HOME/.claude/hooks/{script}"', "timeout": timeout}
+    hook = {"type": "command", "command": hook_command(script), "timeout": timeout}
     groups = settings.setdefault("hooks", {}).setdefault(event, [])
     if not any(h.get("command") == hook["command"] for g in groups for h in g.get("hooks", [])):
         groups.append({"matcher": matcher, "hooks": [hook]} if matcher else {"hooks": [hook]})
+
+
+def block_on_failure(settings, event, script):
+    """Mark our entries of a hook, old installs included, so Claude Code (2.1.295 or later) blocks the call when the hook fails."""
+    for group in settings.get("hooks", {}).get(event, []):
+        for hook in group.get("hooks", []):
+            if hook.get("command") == hook_command(script):
+                hook["onFailure"] = "block"
 
 
 PUSH_NAME = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
@@ -468,6 +480,7 @@ def install_claude(agents_md):
     settings.setdefault("env", {}).setdefault("CLAUDE_CODE_SUBAGENT_MODEL", "sonnet")
     drop_retired_hooks(settings)
     add_hook(settings, "PreToolUse", "Bash|mcp__.*", "policy_guard.py", 10)
+    block_on_failure(settings, "PreToolUse", "policy_guard.py")  # without it, a guard that dies or times out lets the command run
     edits = "Edit|Write|MultiEdit|NotebookEdit"
     add_hook(settings, "PreToolUse", edits, "marker_edit.py", 10)  # the autonomous-mode marker (deny) and pending asks (ask): edits the Bash guard never sees
     add_hook(settings, "PreToolUse", "Bash", "action_trace.py", 5)  # logs the commands a policy "trace" rule matches, for the receipt; no rules, no-op
