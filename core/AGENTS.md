@@ -13,14 +13,14 @@
 
 ## How to work
 - Before executing: goal, success criteria and **what is out of scope**. If something is missing, ask; for a big task
-  (a ticket, a setup change), at most 5 scope questions in ONE message.
+  (a ticket, a setup change), at most 5 scope questions in ONE message (among them repo and remote, generic or project-specific).
 - Dictated message of any length (fillers, repetitions, self-corrections, hesitating between options) or one over ~30 words: start the answer with an **Instruction**
   block, the requests as a clean numbered list, and keep working without waiting for confirmation. Never add, drop or
   reinterpret a request; mark what is ambiguous or undecided with `?` and ask only about that. Short, clean messages skip the block.
 - New feature → sketch the design before any code. Changing one → trace how it works today, extend that path instead of
   adding a second one, and delete what ends up unused. Rewrite → first pin the behavior and invariants with tests.
   Bug → first reproduce it with a test that fails for the right reason, then fix.
-- **Smallest complete change (the ladder).** Stop at the first rung that works: needed at all? > already in the codebase? >
+- **Smallest complete change (the ladder).** Before writing code, stop at the first rung that works: needed at all? > already in the codebase? >
   standard library or platform? > an installed dependency (never add one for a few lines)? > one readable line? > the minimum code.
   A known shortcut gets a comment `shortcut: <limit>, <when to upgrade>`. Never cut tests, validation at trust boundaries,
   error handling that prevents data loss, security, accessibility or anything asked.
