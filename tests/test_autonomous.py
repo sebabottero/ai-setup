@@ -946,8 +946,14 @@ class PolicyHookEndToEnd(Env):
         self.assertEqual(json.loads(run.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_without_the_marker_no_ask_becomes_allow(self):
-        for command in ["git rebase origin/main", "git reset --hard", "gh pr comment 3", "git push -f origin ai/x"]:
-            self.assertEqual(self.bash(command), "ask", command)
+        gh = os.path.join(self.tmp, "bin", "gh")  # a `gh` that fails, so nothing here can reach GitHub
+        os.makedirs(os.path.dirname(gh))
+        with open(gh, "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(gh, 0o755)
+        with mock.patch.dict(os.environ, {"PATH": os.path.dirname(gh) + os.pathsep + os.environ["PATH"]}):
+            for command in ["git rebase origin/main", "git reset --hard", "gh pr comment 3", "git push -f origin ai/x"]:
+                self.assertEqual(self.bash(command), "ask", command)
         self.assertEqual([l for l in self.log_lines() if l[3] == "auto"], [])
 
 
