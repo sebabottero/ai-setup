@@ -10,7 +10,7 @@ Read-only scorecard for one repo. It prints to stdout and writes nothing in the 
 ## Run
 
 ```
-python3 -I {{AI_SETUP}}/core/skills/ai-audit/audit.py <repo> [--today YYYY-MM-DD] [--since WINDOW] [--projects-dir DIR] [--dev-root DIR]
+python3 -I <ai-setup>/core/skills/ai-audit/audit.py <repo> [--today YYYY-MM-DD] [--since WINDOW] [--projects-dir DIR] [--dev-root DIR]
 ```
 
 | Option | Default | Use |
@@ -46,11 +46,11 @@ Columns: `#`, `Practice`, `Score`, `Evidence`. The same 8 practices always appea
 
 ## Old scratch check (read-only)
 
-Besides the scorecard, look for stale folders in `{{DEV}}/_scratch/`. Threshold: **14 days** without changes (change the number here to tune it).
+Besides the scorecard, look for stale folders in `<dev root>/_scratch/`. Threshold: **14 days** without changes (change the number here to tune it).
 
 ```
-find {{DEV}}/_scratch -mindepth 1 -maxdepth 1 -type d -mtime +14
-find {{DEV}}/_scratch/<topic> -type f -mtime -14 -print -quit
+find <dev root>/_scratch -mindepth 1 -maxdepth 1 -type d -mtime +14
+find <dev root>/_scratch/<topic> -type f -mtime -14 -print -quit
 ```
 
 Age means the newest file inside, not the folder's own mtime: if the second command prints anything, the folder is active and is not stale.
@@ -61,13 +61,13 @@ Age means the newest file inside, not the folder's own mtime: if the second comm
 - For folders with `.git`, same warning as the `setup-commit` cleanup: `git -C <path> status --short` (dirty) and `git -C <path> log @{u}..` (unpushed; no upstream = unpushed). Show the warning in the table and leave dirty or unpushed clones out of the block.
 - Read-only: this check never deletes. Print one copyable block with literal paths (no variables, no `$(...)`, no globs):
   ```
-  ! rm -rf {{DEV}}/_scratch/<topic>
+  ! rm -rf <dev root>/_scratch/<topic>
   ```
 - No stale folders: one line, `Old scratch: none`.
 
 ## Stale notes check (read-only)
 
-The script also prints `older than 90 days: ai-notes/<file>:<line>` for dated lines (`YYYY-MM-DD · ...`) in `{{DEV}}/ai-notes/*.md`, and `over cap: ai-notes/<file>` for `knowledge.md` over 50 lines or a `## Decisions` section over 30. Promote or delete those lines by hand.
+The script also prints `older than 90 days: ai-notes/<file>:<line>` for dated lines (`YYYY-MM-DD · ...`) in `<dev root>/ai-notes/*.md`, and `over cap: ai-notes/<file>` for `knowledge.md` over 50 lines or a `## Decisions` section over 30. Promote or delete those lines by hand.
 
 ## After the audit
 

@@ -34,7 +34,7 @@ class PostPrReview(unittest.TestCase):
 
     def test_1_sub_review_on_committed_change_against_criteria_with_report(self):
         self.assert_all(
-            "python3 -i {{ai_setup}}/core/guard/review_report.py",
+            "python3 -i <ai-setup>/core/guard/review_report.py",
         )
         self.assert_all(
             "`sub-review` on the committed change against `criteria.md`", "only slice k's criteria",

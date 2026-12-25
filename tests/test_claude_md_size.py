@@ -47,7 +47,9 @@ class CoreRules(unittest.TestCase):
         self.assertIn("**Smallest complete change (the ladder).**", self.text)
 
     def test_the_engine_path_and_dev_root_reach_the_agent(self):
-        # Installed skills are links, so their own placeholders stay unresolved: the agent learns both paths here.
+        # Installed skills are links and are not rendered: they write <dev root> and <ai-setup>, defined here.
+        self.assertIn("`<dev root>` is `{{DEV}}`", self.text)
+        self.assertIn("`<ai-setup>` is `{{AI_SETUP}}`", self.text)
         self.assertIn("{{AI_SETUP}}/", self.text)
         self.assertIn("{{DEV}}/ai-notes/", self.text)
 
