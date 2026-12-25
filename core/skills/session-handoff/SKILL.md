@@ -31,7 +31,7 @@ The other session cannot see this conversation: everything it needs goes in the 
 
 ## Rules
 - Only one session writes on this branch: <which>.
-- Commit and push only with the user's OK.
+- Commit and push follow the user's instructions; without an exception there, a push needs the user's OK.
 - Be skeptical of these proposals: if something makes no sense once you see the code, say so before applying it.
 
 ## How to verify

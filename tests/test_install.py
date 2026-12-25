@@ -1,5 +1,5 @@
 """Smoke test: a full install into a throwaway home, for every tool, then a second run that changes nothing."""
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, re, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -12,6 +12,18 @@ BUILD = tempfile.mkdtemp()  # keep the real build/ (read by the running guard) o
 def install(home, *extra):
     return subprocess.run([sys.executable, "-I", os.path.join(ROOT, "install.py"), "--home", home, "--build", BUILD,
                            "--tools", "claude,opencode,codex", "--layers-dir", FIXTURES, *extra], capture_output=True, text=True)
+
+
+PLACEHOLDER = re.compile(r"\{\{(AI_SETUP|DEV|LAYER|LAYERS)\}\}")  # {{TITLE}} and {{BODY}} are template fields
+
+
+def placeholders(path):
+    """`file:line` of every install placeholder left in a text file."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [f"{path}:{n}" for n, line in enumerate(f, 1) if PLACEHOLDER.search(line)]
+    except UnicodeDecodeError:  # not a text file
+        return []
 
 
 class Install(unittest.TestCase):
@@ -131,6 +143,27 @@ class Install(unittest.TestCase):
         self.assertTrue(os.path.islink(os.path.join(skills, "ticket-flow")))  # a core skill
         self.assertTrue(os.path.islink(os.path.join(skills, "me-skill")))  # a fixture layer's skill
         self.assertFalse(os.path.exists(os.path.join(self.home, ".codex", "agents")))  # Codex gets no agents or guard
+
+    def test_no_installed_skill_keeps_a_placeholder(self):
+        opencode = self.load(".config", "opencode", "opencode.json")["skills"]
+        left = []
+        for tool, folders in (("claude", [os.path.join(self.home, ".claude", "skills")]),
+                              ("codex", [os.path.join(self.home, ".codex", "skills")]), ("opencode", opencode)):
+            files = [os.path.join(d, n) for folder in folders for d, _, names in os.walk(folder, followlinks=True) for n in names]
+            self.assertTrue([f for f in files if f.endswith("SKILL.md")], f"no skills found for {tool}")
+            left += [hit for f in files for hit in placeholders(f)]
+        self.assertEqual(sorted(set(left)), [])
+
+    def test_the_instructions_of_each_tool_define_the_two_skill_paths(self):
+        with open(os.path.join(BUILD, "policy.json")) as f:
+            dev = json.load(f).get("dev_root", "~")
+        opencode = self.load(".config", "opencode", "opencode.json")["instructions"]
+        for path in (os.path.join(self.home, ".claude", "CLAUDE.md"), os.path.join(self.home, ".codex", "AGENTS.md"), *opencode):
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn(f"`<dev root>` is `{dev}`", text, path)
+            self.assertIn(f"`<ai-setup>` is `{ROOT}`", text, path)
+            self.assertEqual(placeholders(path), [])
 
     def test_second_run_changes_nothing(self):
         out = install(self.home).stdout

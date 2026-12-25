@@ -485,7 +485,7 @@ class SkillDoc(unittest.TestCase):
         for flag in set(re.findall(r"`(--[a-z-]+)", text)):
             self.assertIn(flag, code, f"SKILL.md names {flag} but audit.py lacks it")
         self.assertIn("heuristic", text.lower())
-        self.assertIn("python3 -I {{AI_SETUP}}/core/skills/ai-audit/audit.py", text)
+        self.assertIn("python3 -I <ai-setup>/core/skills/ai-audit/audit.py", text)
 
 
 if __name__ == "__main__":

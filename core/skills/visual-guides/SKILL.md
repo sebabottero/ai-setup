@@ -9,7 +9,7 @@ description: Write short, visual, step-by-step guides, manuals and cheatsheets f
 Write in the `lang` preference, never a hard-coded language. Read it first:
 
 ```
-python3 -I {{AI_SETUP}}/core/guard/render_gate.py --prefs
+python3 -I <ai-setup>/core/guard/render_gate.py --prefs
 ```
 It prints `lang=<code>` (default `en`; a layer's `policy.json` can set it). Commands and code stay as they are. The `repo-doc` template is always English.
 
@@ -32,7 +32,7 @@ It prints `lang=<code>` (default `en`; a layer's `policy.json` can set it). Comm
 Applies to ANY design (tables, Sheets blocks, HTML pages, mockups), not only guides. Every design must be very visual, simple and easy to understand, practical, and include a practical example (a real number or case, never an abstract description). Show it instead of describing it.
 
 ## Templates
-All are in `{{AI_SETUP}}/core/skills/visual-guides/templates/`: one `.html` file, inline CSS (light and dark), no external URL, no `<link>`, no `src=`, no `@import`. Placeholders: `{{TITLE}}`, `{{BODY}}`.
+All are in `<ai-setup>/core/skills/visual-guides/templates/`: one `.html` file, inline CSS (light and dark), no external URL, no `<link>`, no `src=`, no `@import`. Placeholders: `{{TITLE}}`, `{{BODY}}`.
 
 | Template | Use it for | Who writes it |
 |---|---|---|
