@@ -9,7 +9,7 @@ A regex over shell text is a seatbelt, not a wall: obfuscated commands (base64, 
 script) get through. The OS sandbox (Claude: core/policy.json "sandbox") is the wall; this adds the asks the
 sandbox cannot express, like "commit needs my OK".
 """
-import ast, builtins, datetime, fnmatch, json, os, re, shlex, stat, subprocess, sys, time
+import ast, builtins, datetime, fnmatch, json, os, re, shlex, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 POLICY = os.path.join(ROOT, "build", "policy.json")  # composed by install.py from the installed layers
@@ -55,7 +55,7 @@ PULL_VALUE_OPTS = {"-s", "-X", "--strategy", "--strategy-option", "--depth", "--
                    "--upload-pack", "--negotiation-tip", "--negotiation-restrict", "--negotiation-include", "--refmap", "--server-option", "-o", "-j", "--jobs",
                    "--cleanup"}  # only options whose value is a SEPARATE word: -S / --gpg-sign / --recurse-submodules take it attached
 MERGE_VALUE_OPTS = {"-m", "-F", "-s", "-X", "--file", "--message", "--strategy", "--strategy-option", "--into-name", "--cleanup"}
-WRAPPER_VALUE_OPTS = {"-C", "--chdir", "-u", "--user", "-g", "--group", "-U", "--unset"}  # env / sudo options that take a value
+WRAPPER_VALUE_OPTS = {"-C", "-D", "--chdir", "-u", "--user", "-g", "--group", "-U", "--unset"}  # env / sudo options that take a value
 GH_MERGE_VALUE_OPTS = {"-b", "--body", "-F", "--body-file", "-t", "--subject", "-A", "--author-email", "--match-head-commit", "-R", "--repo"}
 REPORT_TAG = re.compile(r"\[report: [^\]]+\]")
 
@@ -1297,190 +1297,88 @@ def gate_gh_merge(directory, args, policy, no_review):
     return [result] if result else []
 
 
-# --- rm of what this session created -------------------------------------------------------------------------------
-# An agent that cleans up its own scratch work should not ask. The OS records when each file was born, so "created by this
-# session" is a fact the guard can check without having seen the command that made it (scripts, python, npx...).
-REGENERABLE = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".vite", ".turbo", ".parcel-cache", ".eslintcache",
-               ".next", ".DS_Store"}  # rebuilt by the tools on the next run: safe to delete even if they are older
-MAX_OWNED_ENTRIES = 20000
-TRANSCRIPT_ROOT = os.path.expanduser("~/.claude/")  # the only place a transcript path is believed
+# --- rm inside the zones -------------------------------------------------------------------------------------------
+# `rm_zones` of a layer: folders where deleting does not ask, unless it would lose real work (a repo, a secret, the setup).
+ZONE_SECONDS = 3  # to look through the targets of the whole command line: the hook is killed at 10 s and then the command RUNS
+LOCAL_FILES = ["*.env", ".env.*", "*.pem", "*.key", "*.p12", "*.p8", "*.pfx", "*.jks", "*.keystore", "id_rsa", "id_ed25519",
+               "credentials.json", "*.tfvars", "*.tfstate", "*.local.json"]  # git usually ignores them: no way back
+MOVES = re.compile(r"(?<![\w-])(?:g?mv|g?ln|zmv|rsync|move|rename\w*|replace)(?![\w./-])")  # a repo may be moved or linked into the target before the rm runs
+# what can make a relative path name another folder than the one the guard follows
+ELSEWHERE = re.compile(r"(?<![\w.-])(?:env|sudo|eval|CDPATH|source|-execdir|-okdir)(?![\w-])|(?:^|[\s;&|({])\.[ \t]+(?:--[ \t]|[^\s;&|)-])")
 
 
 def sessions_dir():
     return os.environ.get("AI_SETUP_SESSIONS_DIR") or os.path.expanduser("~/.ai-setup/sessions")
 
 
-def _birth(st):
-    return getattr(st, "st_birthtime", None)  # macOS: no birth time elsewhere, so nothing is ever judged as created here
-
-
-def session_start(event):
-    """Epoch seconds when this session began: the birth of its transcript (Claude), else the time of its first guard call,
-    kept in a small file per session id (OpenCode). None when unknown: then nothing counts as created by the session."""
-    transcript = event.get("transcript") or ""
-    if transcript and os.path.realpath(transcript).startswith(os.path.realpath(TRANSCRIPT_ROOT) + "/"):
-        try:
-            born = _birth(os.stat(transcript))
-            if born:
-                return born
-        except OSError:
-            pass
-    session = event.get("session")
-    if not session:
-        return None
-    path = os.path.join(sessions_dir(), re.sub(r"[^\w.-]", "_", str(session))[:80])
-    if os.path.isdir(path):  # autonomous mode keeps the marker in a folder per session: the start time moves inside it
-        path = os.path.join(path, "start")
-    try:
-        with open(path) as f:
-            return float(f.read().strip())
-    except (OSError, ValueError):
-        pass
-    now = time.time()
-    try:
-        os.makedirs(sessions_dir(), exist_ok=True)
-        with open(path, "x") as f:  # "x": two hooks racing keep the first time
-            f.write(repr(now))
-        for old in os.listdir(sessions_dir()):  # forget sessions older than 30 days (a session folder is not a start file)
-            full = os.path.join(sessions_dir(), old)
-            if not os.path.isdir(full) and time.time() - os.path.getmtime(full) > 30 * 86400:
-                os.remove(full)
-        return now
-    except FileExistsError:
-        try:
-            with open(path) as f:
-                return float(f.read().strip())
-        except (OSError, ValueError):
-            return None
-    except OSError:
-        return None
-
-
-def owned_zones(policy):
-    """Folders where the agent may clean up what it created: dev_root (never the whole home) plus `owned_zones` in a layer."""
-    zones = list(policy.get("owned_zones", [])) + [layers.dev_root(policy)]
-    return [os.path.realpath(os.path.expanduser(z)) for z in zones if z.strip() not in ("", "~")]
-
-
-def _born_after(path, start):
-    """The path, and everything inside it if it is a folder, was born after `start` (and is not too big to check)."""
-    try:
-        born = _birth(os.lstat(path))
-        if born is None or born < start:
-            return False
-        if stat.S_ISDIR(os.lstat(path).st_mode):
-            count = 0
-            for dirpath, dirs, files in os.walk(path, followlinks=False):
-                for name in dirs + files:
-                    if name.lower() == ".git":  # a repo inside: its history is not scratch
-                        return False
-                    count += 1
-                    born = _birth(os.lstat(os.path.join(dirpath, name)))
-                    if count > MAX_OWNED_ENTRIES or born is None or born < start:
-                        return False
-        return True
-    except OSError:
-        return False
-
-
-def _tracked(path):
-    """True when git tracks the path (or a file under it), or when that cannot be told: only "not a git repository" is a no."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}  # a GIT_DIR must not decide for the user's repo
-    try:
-        result = subprocess.run(["git", "-C", os.path.dirname(path), "ls-files", "--", ":(icase,literal)" + os.path.basename(path)],
-                                capture_output=True, text=True, timeout=5, env=env)
-    except (OSError, subprocess.TimeoutExpired):
-        return True
-    if result.returncode != 0:
-        return "not a git repository" not in result.stderr
-    return bool(result.stdout.strip())
-
-
-def session_owned(target, cwd, policy, start):
-    """True when `rm target` only removes something this session created (or a cache the tools rebuild): inside an owned
-    zone, no glob / variable / .., not .git, not the folder the command runs in, born after the session began, all of
-    its contents too, and not tracked by git."""
-    if cwd is None or re.search(r"[*?\[\]{}$`\\]", target) or ".." in target.split("/"):
-        return False
-    full = os.path.normpath(os.path.join(cwd, os.path.expanduser(target)))
-    final = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
-    if not any(final.startswith(zone + "/") for zone in owned_zones(policy)) or ".git" in final.lower().split("/"):
-        return False
-    if target.endswith("/") and os.path.islink(final):  # `rm -rf link/` removes what the link points at
-        return False
-    here = os.path.realpath(cwd)
-    if here == final or here.startswith(final + "/") or not os.path.lexists(final):
-        return False
-    name = os.path.basename(final)
-    if name in REGENERABLE or (name.endswith(".pyc") and os.path.isfile(final) and not os.path.islink(final)):
-        return not _tracked(final)
-    return start is not None and _born_after(final, start) and not _tracked(final)
-
-
-def scratch_zones(policy):
-    """Folders where rm is always free: `scratch_zones` in a layer. A zone counts only when it is an absolute path (after ~)
-    under the real dev_root, is a real folder path (no symlink in it), and is neither `/`, home nor dev_root itself."""
-    dev = os.path.expanduser(layers.dev_root(policy))
-    zones = policy.get("scratch_zones", [])
-    if not os.path.isabs(dev) or not isinstance(zones, list):
-        return []
-    dev = os.path.realpath(dev)
+def rm_zones(policy):
+    """A zone counts only when it is an absolute path (after ~), a real folder path (no symlink in it), and is neither `/`,
+    home nor a folder that holds home."""
+    zones = policy.get("rm_zones", [])
+    home = os.path.realpath(os.path.expanduser("~")).lower() + "/"
     found = []
-    for z in zones:
-        if not isinstance(z, str) or not z.strip():
-            continue
-        path = os.path.expanduser(z.strip())
-        if not os.path.isabs(path):
-            continue
-        path = os.path.normpath(path)
-        if path in ("/", os.path.realpath(os.path.expanduser("~")), dev) or os.path.realpath(path) != path or not path.startswith(dev + "/"):
-            continue
-        found.append(path)
+    for z in zones if isinstance(zones, list) else []:
+        path = os.path.expanduser(z.strip()) if isinstance(z, str) else ""
+        if os.path.isabs(path):
+            path = os.path.normpath(path)
+            if os.path.realpath(path) == path and not home.startswith(path.lower().rstrip("/") + "/"):
+                found.append(path)
     return found
 
 
-def _holds_repo(path):
-    """A `.git` at any depth inside the folder (or too many entries to look through): its history is not scratch."""
-    count = 0
-    for _, dirs, files in os.walk(path, followlinks=False):
-        for name in dirs + files:
-            count += 1
-            if name.lower() == ".git" or count > MAX_OWNED_ENTRIES:
-                return True
-    return False
+def _holds_work(path, policy, until):
+    """True when removing `path` would take a repo, a secret or a local settings file with it, or it cannot all be
+    looked through before the clock says `until`."""
+    secret_name = re.compile("|".join(fnmatch.translate(f.lower()) for f in policy["deny_files"] + LOCAL_FILES))
+
+    def lost(name):
+        return name.lower().endswith(".git") or secret_name.match(name.lower())
+
+    if lost(os.path.basename(path)):
+        return True
+    if os.path.islink(path) or not os.path.isdir(path):
+        return False
+    unread = []
+    for _, dirs, files in os.walk(path, onerror=unread.append):
+        names = dirs + files
+        if time.monotonic() > until or any(map(lost, names)) or {"head", "objects", "refs"} <= {n.lower() for n in names}:  # a bare repo
+            return True
+    return bool(unread)
 
 
-def scratch_owned(target, cwd, policy):
-    """True when `rm target` removes something inside a scratch zone: the same literal rules as session_owned (no glob /
-    variable / .., not .git, not the folder the command runs in, it exists, a link is judged by itself), but with no
-    age or session test. Never the zone itself, never a folder that holds a repo."""
-    if re.search(r"[*?\[\]{}$`\\]", target) or ".." in target.split("/") or target.split("/")[-1] == ".":
+def _zone_target(target, here, line, policy, until):
+    """True when `rm target` removes something inside a zone and nothing that would lose real work: a literal path that
+    exists, not a zone or a top folder of dev_root. `here` is None when the folder of a relative path is not known."""
+    if (re.search(r"[*?\[\]{}$`\\]", target) or ".." in target.split("/") or target.rstrip("/").split("/")[-1] == "."
+            or MOVES.search(line) or time.monotonic() > until):
         return False
-    zones = scratch_zones(policy)
-    if not zones or (cwd is None and not os.path.isabs(os.path.expanduser(target))):
-        return False
-    full = os.path.normpath(os.path.join(cwd or "/", os.path.expanduser(target)))
-    final = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
-    if not any(final.startswith(zone + "/") for zone in zones) or ".git" in final.lower().split("/"):
-        return False
-    if (target.endswith("/") and os.path.islink(final)) or not os.path.lexists(final):
-        return False
-    if cwd is not None:
-        here = os.path.realpath(cwd)
-        if here == final or here.startswith(final + "/"):
+    path = os.path.expanduser(target)
+    if not os.path.isabs(path):
+        if here is None or ELSEWHERE.search(line) or CD_WORD.search(line) and re.search(r"[()`]|(?:&&|\|\|?&?)[ \t]*\n", line):  # a cd in a subshell, or one the shell may skip
             return False
-    return os.path.islink(final) or not os.path.isdir(final) or not _holds_repo(final)
+        path = os.path.join(here, path)
+    path = os.path.normpath(path)
+    final = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    if not any(final.startswith(zone + "/") for zone in rm_zones(policy)):
+        return False
+    low, dev = final.lower(), os.path.realpath(os.path.expanduser(layers.dev_root(policy))).lower()
+    if (dev in (low, os.path.dirname(low)) or any(low.startswith(f"{dev}/{d}/") for d in DENY_DEV_DIRS)
+            or any(part.endswith(".git") for part in low.split("/"))):
+        return False
+    if (target.endswith("/") and os.path.islink(final)) or not os.path.lexists(final):  # `rm -rf link/` removes what the link points at
+        return False
+    return not reaches(final, protected_patterns(policy)) and not _holds_work(final, policy, until)
 
 
-def owned_rm(seg, cwd, policy, start):
-    """An `rm` / `rmdir` whose every target is in tmp, was created by this session or is inside a scratch zone."""
+def zone_rm(seg, here, line, policy, until):
+    """An `rm` / `rmdir` whose every target is in tmp or passes _zone_target."""
     words = rm_words(seg)
     if not words or os.path.basename(words[0]) not in ("rm", "rmdir"):
         return False
     if os.path.basename(words[0]) == "rmdir" and any(_parents_option(w) for w in (words[1:words.index("--")] if "--" in words else words[1:])):
-        return False  # rmdir -p also removes the parents, which this session may not have created
+        return False  # rmdir -p also removes the parents
     targets = rm_targets(words[1:])
-    return bool(targets) and all(_inside_tmp(t) or session_owned(t, cwd, policy, start) or scratch_owned(t, cwd, policy) for t in targets)
+    return bool(targets) and all(_inside_tmp(t) or _zone_target(t, here, line, policy, until) for t in targets)
 
 
 def _parents_option(word):
@@ -1684,8 +1582,9 @@ def strip_body_substitution(command):
     return prefix + "x"
 
 
-def bash(command, policy, cwd=None, depth=0, start=None):
-    """(decision, reason, rule): rule names what decided (a policy pattern or a check), never the command."""
+def bash(command, policy, cwd=None, depth=0, line=None, until=None):
+    """(decision, reason, rule): rule names what decided (a policy pattern or a check), never the command. `line` (the
+    outermost command, with and without its quotes) and `until` (when rm stops looking) are passed on to the inner strings."""
     hit = secret(command, policy) or secret_after_cd(command, policy, cwd)
     if hit and hit[0] == "deny":
         return "deny", f"'{hit[1]}' is a secret (policy: deny_files / deny_home_dirs)", "secret"
@@ -1695,10 +1594,12 @@ def bash(command, policy, cwd=None, depth=0, start=None):
     if target:
         return "ask", f"'{target}' is one of the setup's own rules (policy: protected_paths): confirm the change", "protected_paths"
     command = strip_body_substitution(strip_file_heredocs(plain_comment_heredoc(command)))  # after the secret and protected checks, which read the whole text
+    if line is None:
+        line, until = command + "\n" + re.sub(r"""['"\\]""", "", command), time.monotonic() + ZONE_SECONDS
     found = []  # every ask the command earns; the riskiest one is shown, so 'git commit && git reset --hard' reads as high
     if depth < MAX_DEPTH:  # bash -c 'cd repo && git push': judge the inner command as if it was typed alone
         for m in INNER.finditer(command):
-            result = bash(m.group(2) if m.group(1) else m.group(4), policy, cwd, depth + 1, start)
+            result = bash(m.group(2) if m.group(1) else m.group(4), policy, cwd, depth + 1, line, until)
             if result[0] != "allow":
                 found.append(result)
     if PIPE_TO_SHELL.search(command):
@@ -1717,8 +1618,9 @@ def bash(command, policy, cwd=None, depth=0, start=None):
         if xargs_rm(seg):
             found.append(("ask", "'xargs rm' deletes what its input names: confirm", "rm-outside-tmp"))
             continue
-        if outside and seg.real and owned_rm(seg, here, policy, start):
-            continue  # it deletes what this session created: nothing to confirm
+        # relative targets: only in a folder the tool named, and never in an inner string (the outer line may have changed it)
+        if outside and seg.real and zone_rm(seg, here if cwd and not depth else None, line, policy, until):
+            continue  # inside a zone, nothing of value: nothing to confirm
         if outside:
             found.append(("ask", f"'rm {outside}' deletes outside tmp: confirm", "rm-outside-tmp"))
             continue
@@ -1972,7 +1874,7 @@ def unsandboxed(command, policy, cwd, decision, reason, rule):
 def judge(event, policy):
     if event.get("tool") == "bash":
         command, cwd = event.get("command", ""), event.get("cwd")
-        decision, reason, rule = bash(command, policy, cwd, start=session_start(event))
+        decision, reason, rule = bash(command, policy, cwd)
         if event.get("unsandboxed") and decision != "deny":
             return unsandboxed(command, policy, cwd, decision, reason, rule)
         return decision, reason, rule

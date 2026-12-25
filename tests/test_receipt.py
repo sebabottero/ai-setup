@@ -5,13 +5,10 @@ import os, re, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PARTS = ["**result:**", "**criteria:**", "**checks and review:**", "**watch out:**", "**next action:**"]
 SCRATCH_RULES = """- Outside the sandbox, work without asking only while it writes inside `{{DEV}}`, the scratchpad or tmp.
-  Scratch dirs: use a fixed path under `$TMPDIR` or the scratchpad and never `rm` it: `P=$(mktemp -d)` + `rm -rf "$P"`
-  triggers an `rm-outside-tmp` ask because the guard cannot resolve a command substitution.
-  A literal assigned in the same command (`S=/tmp/x; rm -rf $S/a`, a plain literal) is resolved and passes, as long as it is
-  assigned before the rm and not reassigned, unset or conditional (`false && S=...`).
-  `rm` of what this session created (born after it started, untracked, inside `{{DEV}}` or `owned_zones`) and of caches like
-  `__pycache__` runs without asking, so clean up your own scratch files instead of leaving them.
-  `rm` of a literal path inside a `scratch_zones` folder (policy, per layer) runs without asking, whatever its age; the zone root, globs, `..` and repos inside still ask.
+  `rm` runs without asking in tmp and inside a layer's `rm_zones` folders, except what would lose real work: a repo, a
+  `.git`, a secret or `*.env` file, the setup's own rules, a zone itself or a top folder of `{{DEV}}`. A glob, `$(...)` or an unresolved
+  variable still asks (a literal assigned in the same command, `S=/tmp/x; rm -rf $S/a`, is resolved). In a zone, write
+  absolute paths and keep `mv` and `ln` on a separate line.
 """
 
 
