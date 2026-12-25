@@ -43,15 +43,17 @@ class Install(unittest.TestCase):
             self.assertEqual(sum("ask_outcome.py" in h["command"] for g in hooks[event] for h in g["hooks"]), 1, event)
         self.assertTrue(os.path.exists(os.path.join(self.home, ".claude", "hooks", "ask_outcome.py")))
 
-    def test_scoped_edit_hook_is_registered_for_edit_tools_before_and_after(self):
+    def test_marker_edit_hook_is_registered_for_edit_tools_before_only(self):
         hooks = self.load(".claude", "settings.json")["hooks"]
-        for event in ("PreToolUse", "PostToolUse"):
-            hit = [g for g in hooks[event] for h in g["hooks"] if "scoped_edit.py" in h["command"]]
-            self.assertEqual(len(hit), 1, event)
-            for tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-                self.assertIn(tool, hit[0]["matcher"].split("|"), event)
-        self.assertNotIn("PostToolUseFailure", [e for e, gs in hooks.items() if any("scoped_edit.py" in h["command"] for g in gs for h in g["hooks"])])
-        self.assertTrue(os.path.exists(os.path.join(self.home, ".claude", "hooks", "scoped_edit.py")))
+        hit = [(e, g) for e, gs in hooks.items() for g in gs for h in g["hooks"] if "marker_edit.py" in h["command"]]
+        self.assertEqual([e for e, _ in hit], ["PreToolUse"])
+        for tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+            self.assertIn(tool, hit[0][1]["matcher"].split("|"))
+        self.assertTrue(os.path.exists(os.path.join(self.home, ".claude", "hooks", "marker_edit.py")))
+
+    def test_a_new_install_has_nothing_of_the_scoped_edit_hook(self):
+        self.assertNotIn("scoped_edit", self.text(".claude", "settings.json"))
+        self.assertFalse(os.path.lexists(os.path.join(self.home, ".claude", "hooks", "scoped_edit.py")))
 
     def test_every_protected_path_keeps_its_native_ask_rule(self):
         sys.path.insert(0, ROOT)
@@ -85,11 +87,6 @@ class Install(unittest.TestCase):
                               (os.path.join(self.home, "Dev", "repos", "ai-setup"), False)):
                 with mock.patch.object(install, "ROOT", root):
                     self.assertEqual(bool(install.worktree_install_problem(pol)), bool(bad), root)
-
-    def test_scope_helper_is_not_excluded_from_the_sandbox(self):
-        # the owner runs `scope.py add` outside the sandbox (a `! ` line); no pattern may let the agent do it
-        excluded = self.load(".claude", "settings.json")["sandbox"]["excludedCommands"]
-        self.assertEqual([e for e in excluded if "scope.py" in e], [])
 
     def test_claude(self):
         s = self.load(".claude", "settings.json")
@@ -165,21 +162,80 @@ class RetiredHooks(unittest.TestCase):
             self.assertEqual(f.read(), first)
 
 
-class ScopedEditSelfCheck(unittest.TestCase):
-    def test_the_scoped_edit_hook_passes_the_install_self_check(self):
+class OldScopedEditInstall(unittest.TestCase):
+    """An install from before scoped approvals were removed: settings.json entries on two events and a link whose target
+    `git pull` deleted."""
+    OLD = {"type": "command", "command": 'python3 -I "$HOME/.claude/hooks/scoped_edit.py"', "timeout": 10}
+    EDITS = "Edit|Write|MultiEdit|NotebookEdit"
+
+    def test_it_is_cleaned_up_and_an_open_session_still_denies_a_marker_edit(self):
+        home = tempfile.mkdtemp()
+        hooks = os.path.join(home, ".claude", "hooks")
+        os.makedirs(hooks)
+        path = os.path.join(home, ".claude", "settings.json")
+        with open(path, "w") as f:
+            json.dump({"hooks": {e: [{"matcher": self.EDITS, "hooks": [self.OLD]}] for e in ("PreToolUse", "PostToolUse")}}, f)
+        link = os.path.join(hooks, "scoped_edit.py")
+        os.symlink(os.path.join(ROOT, "adapters", "claude", "hooks", "scoped_edit.py"), link)
+        run = install(home)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("scoped_edit", run.stderr)
+        with open(path) as f:
+            first = f.read()
+        self.assertNotIn("scoped_edit", first)
+        self.assertEqual(os.path.realpath(link), os.path.join(ROOT, "adapters", "claude", "hooks", "marker_edit.py"))
+        sessions = os.path.join(home, "sessions")
+        event = {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": os.path.join(sessions, "s1", "autonomous")}, "cwd": home}
+        out = subprocess.run([sys.executable, "-I", link], input=json.dumps(event), capture_output=True, text=True,
+                             env={**os.environ, "AI_SETUP_SESSIONS_DIR": sessions, "AI_SETUP_GUARD_LOG": "off"})
+        self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        again = install(home)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotRegex(again.stdout, r"(?m)^(write|link|backup|remove) ")
+
+
+class MarkerEditSelfCheck(unittest.TestCase):
+    GOOD = {"hooks": {"PreToolUse": [{"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [
+        {"type": "command", "command": 'python3 -I "$HOME/.claude/hooks/marker_edit.py"'}]}]}}
+
+    def test_the_marker_edit_hook_passes_the_install_self_check(self):
         sys.path.insert(0, ROOT)
         import install
-        self.assertIsNone(install.scoped_edit_problem())
+        self.assertIsNone(install.marker_edit_problem())
 
-    def test_a_missing_scoped_edit_hook_is_a_problem(self):
+    def test_a_missing_marker_edit_hook_is_a_problem(self):
         sys.path.insert(0, ROOT)
         import install
         real = install.ADAPTERS
         install.ADAPTERS = os.path.join(tempfile.mkdtemp(), "nowhere")
         try:
-            self.assertIsNotNone(install.scoped_edit_problem())
+            self.assertIsNotNone(install.marker_edit_problem())
         finally:
             install.ADAPTERS = real
+
+    def test_an_unregistered_hook_is_reported(self):
+        sys.path.insert(0, ROOT)
+        import install
+        check = install.guard.marker_hook_problem
+        self.assertIsNone(check(self.GOOD))
+        self.assertIn("marker_edit.py", check({}))
+        self.assertIn("marker_edit.py", check({"hooks": {"PreToolUse": [dict(self.GOOD["hooks"]["PreToolUse"][0], matcher="Bash")]}}))
+
+    def session_start(self, settings):
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, ".claude"))
+        with open(os.path.join(home, ".claude", "settings.json"), "w") as f:
+            json.dump(settings, f)
+        env = dict(os.environ, HOME=home, AI_SETUP_SESSIONS_DIR="off", AI_SETUP_PENDING_DIR="off")
+        out = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "adapters", "claude", "hooks", "ask_outcome.py")],
+                             input=json.dumps({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": home}),
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout
+
+    def test_session_start_warns_when_the_hook_is_not_registered(self):
+        self.assertIn("marker_edit.py", self.session_start({}))
+        self.assertEqual(self.session_start(self.GOOD).strip(), "")
 
 
 class GuardCheck(unittest.TestCase):

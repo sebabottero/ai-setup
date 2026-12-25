@@ -47,8 +47,6 @@ One line says which are on and why, such as `Extras: security review (touches de
 - **`sub-tester`**: high risk only.
 
 Plus one verdict line: `Single PR (~N lines, 1 topic)` or `Split into N: signals X, Y`. My OK at Gate 1 accepts it. One slice per run; mention otherwise only when you recommend it. A slice waits for another only if it depends on its code.
-After my OK, allowlisted `protected_paths` need scoped approvals (`extras.md`) first.
-
 ## 2 · Build
 `sub-builder`, via `session-handoff`.
 - **Tests:** the writer writes one test per criterion, in every ticket (`sub-review` flags a missing one as "not covered").
@@ -85,4 +83,4 @@ Compare `git rev-parse HEAD^{tree}` with the `Tree:` line of `<dev root>/reviews
 - **Same tree** (nothing changed after the stage 3 review, with a report that has a `Tree:` line) and not high tier: no re-review; the stage 3 report stands.
 - **Different tree, or high tier:** re-review. A missing report, or one with no `Tree:` line (the degraded route), counts as a different tree.
 
-**Read `post-pr.md`** to re-review, and always at the end of every ticket, same tree included, for cleanup and `scope.py clear`.
+**Read `post-pr.md`** to re-review, and always at the end of every ticket, same tree included, for cleanup.
