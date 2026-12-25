@@ -64,10 +64,10 @@ class OneFlow(unittest.TestCase):
     def test_a_scope_change_stops_the_run(self):
         self.assertIn("**stop and ask** only on a new permission, scope change", flat(section(self.text, "## Rules")))
 
-    def test_protected_paths_in_the_allowlist_get_scoped_approvals(self):
-        gate = flat(section(self.text, "## ⛔ GATE 1"))
-        self.assertIn("`protected_paths`", gate)
-        self.assertIn("scoped approvals", gate)
+    def test_there_are_no_scoped_approvals(self):
+        for name, text in skill_files().items():
+            for gone in ("scoped approval", "scope.py", "a scope was added", "`protected_paths`", "has protected paths"):
+                self.assertNotIn(gone, text, f"{name} still has the removed feature: {gone}")
 
     def test_the_writer_writes_one_test_per_criterion_and_sub_tester_is_high_risk_only(self):
         build = flat(section(self.text, "## 2 · Build"))
@@ -173,8 +173,7 @@ class Flow(unittest.TestCase):
 
     def test_stage_4_pointer_covers_the_same_tree_case(self):
         stage = flat(section(self.text, "## 4 · Post-PR"))
-        for needle in ("always at the end of every ticket, same tree included", "`scope.py clear`"):
-            self.assertIn(needle, stage)
+        self.assertIn("always at the end of every ticket, same tree included", stage)
 
 
 if __name__ == "__main__":

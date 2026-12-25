@@ -2448,7 +2448,7 @@ class ReadOnlyEchoAndHeredoc(unittest.TestCase):
 
 
 class ScriptsUnderProtectedPaths(unittest.TestCase):
-    """Criterion 10: running a script that sits under protected_paths is not a write to it. A write to a protected path, scope.py,
+    """Criterion 10: running a script that sits under protected_paths is not a write to it. A write to a protected path,
     the installer and anything but `python3|python [no-value flags] <script>` still ask."""
     D = "$TMPDIR/d"
 
@@ -2473,9 +2473,9 @@ class ScriptsUnderProtectedPaths(unittest.TestCase):
             self.assertEqual(self.protected(c) is None, False, c)
             self.assertEqual(decision(c), "ask", c)
 
-    def test_the_installer_scope_and_build_keep_asking(self):
+    def test_the_installer_and_build_keep_asking(self):
         for c in [f"python3 -I install.py > {self.D}/o", f"python3 {ROOT}/install.py --dry-run > {self.D}/o", f"python3 install.py && cp x {self.D}/y",
-                  f"python3 {ROOT}/install.sh x > {self.D}/o", f"python3 core/guard/scope.py add x > {self.D}/o", f"python3 -I {ROOT}/core/guard/scope.py show x > {self.D}/o",
+                  f"python3 {ROOT}/install.sh x > {self.D}/o",
                   f"python3 build/policy.json > {self.D}/o", f"python3 {ROOT}/build/guard.py > {self.D}/o"]:
             self.assertEqual(decision(c), "ask", c)
 

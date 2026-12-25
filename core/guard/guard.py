@@ -41,15 +41,6 @@ TEA_READ_ONLY = {"list", "ls", "view"}
 INNER = re.compile(r"""\b(?:ba|z)?sh\s+(?:-[A-Za-z]+\s+)*?-[A-Za-z]*c[A-Za-z]*\s+(["'])(.*?)(?<!\\)\1|\beval\s+(["'])(.*?)(?<!\\)\3""", re.S)
 MAX_DEPTH = 3
 PIPE_TO_SHELL = re.compile(r"\|\s*(?:sudo\s+)?(?:ba|z)?sh(?:\s+-s)?\s*(?:$|[;&|)])")  # curl ... | sh: runs text nobody read
-SCOPE_PY = re.compile(r"scope\.py")  # core/guard/scope.py (scoped approvals); looked for after the quotes and backslashes are gone
-SCOPE_SHOW = re.compile(r"\s*(?:python3?\s+(?:-\S+\s+)*)?[\w./~-]*scope\.py\s+show\s+[\w./~-]+\s*")  # the only form that runs unasked: read-only, nothing else on the line
-
-
-def scope_command(command):
-    """True for any command line that runs scope.py in a way other than one plain `scope.py show <worktree>`: it may write the
-    scope file (add, clear), so quoted, escaped, substituted and chained forms all count (ad""d, a\\dd, $A, $(echo add), show x && ...)."""
-    plain = re.sub(r"""['"\\]""", "", command)
-    return bool(SCOPE_PY.search(plain)) and not SCOPE_SHOW.fullmatch(plain)
 INLINE_CODE = re.compile(r"\b(?:python3?|node|ruby|perl)\s+(?:(?:-\S+\s+)*-[ce]\b|-?\s*<<)")  # -c / -e, or a heredoc
 RUNS_COMMANDS = re.compile(r"subprocess|\bos\.(?:system|popen|exec\w*|spawn\w*)|child_process|execSync|spawnSync|\bsystem\(|\bpopen\(|\bexec\(")
 # risk shown at the start of every ask / deny reason, by the rule that decided; a rule not listed is medium.
@@ -456,11 +447,11 @@ def read_only(command, policy):
 # `python3 [-I -u -E -B -s -S] x.py`: the interpreter, its no-value flags and the one script that runs. -m, -c, -W x, -X x and
 # any other option do not match, so they keep the old check (every path in the line counts).
 RUN_SCRIPT = re.compile(r"""((?:^|[;&|\n(]\s*)python3?(?:\s+-[IuEBsS]+)*)\s+(\S+\.py)(?=\s|$|[;&|)])""")
-SETUP_SCRIPTS = {"install.py", "install.sh", "scope.py"}  # the installer and the scope file writer: running them is the change
+SETUP_SCRIPTS = {"install.py", "install.sh"}  # the installer: running it is the change
 
 
 def run_script_ok(path):
-    """The script a plain `python3 x.py` runs is not itself a write: true unless it is the installer, scope.py or under build/."""
+    """The script a plain `python3 x.py` runs is not itself a write: true unless it is the installer or under build/."""
     return os.path.basename(path) not in SETUP_SCRIPTS and "/build/" not in "/" + path.lstrip("./")
 
 
@@ -1716,8 +1707,6 @@ def bash(command, policy, cwd=None, depth=0, start=None):
         found.append(("ask", "inline code that starts other commands hides what runs: confirm", "inline-code"))
     if re.search(r"\bgit\b.*\s-c\s+alias\.", command):
         found.append(("ask", "an inline git alias hides the real command: confirm", "git-alias"))
-    if scope_command(command):
-        found.append(("ask", "scope.py decides which protected paths of a ticket worktree ask only once (only `scope.py show <worktree>` runs unasked): confirm the paths", "scope-write"))
     written = review_write(command, policy)
     if written:
         found.append(("ask", f"'{written}' is a review report: only sub-review writes those, confirm", "review-report-write"))
@@ -2067,16 +2056,30 @@ def _plain(text):
     return normalize(re.sub(r"""['"\\]""", "", str(text))).lower()
 
 
+def _fold(text):
+    return text.casefold()  # macOS compares paths without case
+
+
+def _parts(path):
+    return [p for p in path.split(os.sep) if p]
+
+
+def _inside(path, folder):
+    p, f = _parts(path), _parts(folder)
+    return len(p) >= len(f) and [_fold(x) for x in p[:len(f)]] == [_fold(x) for x in f]
+
+
 def _inside_any(path, folders):
-    import scope
-    return any(scope._inside(p, f) for p in (os.path.normpath(path), os.path.realpath(path)) for f in folders)
+    return any(_inside(p, f) for p in (os.path.normpath(path), os.path.realpath(path)) for f in folders)
 
 
 def _state_folders(sub=""):
-    """~/.ai-setup[/sub] and, for sessions, the configured sessions dir: as written and with links resolved."""
+    """~/.ai-setup[/sub] and, for sessions and pending, the configured folder: as written and with links resolved."""
+    import outcomes
     found = [os.path.expanduser(os.path.join("~/.ai-setup", sub))]
-    if sub == "sessions" and sessions_dir() and sessions_dir() != "off":
-        found.append(os.path.expanduser(sessions_dir()))
+    configured = {"sessions": sessions_dir(), "pending": outcomes.pending_dir()}.get(sub)
+    if configured and configured != "off":
+        found.append(os.path.expanduser(configured))
     return [f(p) for p in found for f in (os.path.normpath, os.path.realpath)]
 
 
@@ -2090,11 +2093,30 @@ def _sessions_mentions():
     return {m for m in found if m}
 
 
-def marker_edit(path, cwd=None):
-    """A reason (deny) when an Edit / Write / NotebookEdit target is inside the sessions folder, else None."""
+def _edit_in(path, cwd, sub):
+    """True when an Edit / Write / NotebookEdit target is inside the `sub` state folder."""
     raw = os.path.expanduser(path or "")
     full = raw if os.path.isabs(raw) else os.path.join(cwd or os.getcwd(), raw)
-    return MARKER_WHY if raw and _inside_any(full, _state_folders("sessions")) else None
+    return bool(raw) and _inside_any(full, _state_folders(sub))
+
+
+def marker_edit(path, cwd=None):
+    """A reason (deny) when the edit target is inside the sessions folder, else None."""
+    return MARKER_WHY if _edit_in(path, cwd, "sessions") else None
+
+
+def pending_edit(path, cwd=None):
+    """A reason (ask) when the edit target is inside the folder of the asks still waiting for an answer, else None."""
+    return "pending ask files are written by the hooks, never by an edit: confirm" if _edit_in(path, cwd, "pending") else None
+
+
+def marker_hook_problem(settings):
+    """Why marker_edit.py is not wired in this settings.json (a dict), or None."""
+    for g in (settings.get("hooks") or {}).get("PreToolUse") or []:
+        matcher = g.get("matcher", "")
+        if "Edit" in matcher and "Write" in matcher and any("marker_edit.py" in h.get("command", "") for h in g.get("hooks", [])):
+            return None
+    return "marker_edit.py is not registered for PreToolUse on Edit|Write: an edit of the autonomous-mode marker is not denied (run ./install.sh)"
 
 
 def _glob_hits(path, folders):

@@ -16,7 +16,7 @@ POLICY = layers.compose_policy(ROOT, ["core"])
 HOOKS = os.path.join(ROOT, "adapters", "claude", "hooks")
 MODE_HOOK = os.path.join(HOOKS, "autonomous_mode.py")
 STOP_HOOK = os.path.join(HOOKS, "autonomous_summary.py")
-EDIT_HOOK = os.path.join(HOOKS, "scoped_edit.py")
+EDIT_HOOK = os.path.join(HOOKS, "marker_edit.py")
 SECRET = ".env" + ".local"
 REAL_RUN = subprocess.run
 
@@ -33,7 +33,7 @@ class Env(unittest.TestCase):
         self.decisions = os.path.join(self.tmp, "decisions")
         env = {"AI_SETUP_SESSIONS_DIR": self.sessions, "AI_SETUP_ACTIONS_LOG": self.log,
                "AI_SETUP_DECISIONS_DIR": self.decisions, "AI_SETUP_GUARD_LOG": "off",
-               "AI_SETUP_SCOPES_DIR": os.path.join(self.tmp, "scopes"), "AI_SETUP_PENDING_DIR": os.path.join(self.tmp, "pending")}
+               "AI_SETUP_PENDING_DIR": os.path.join(self.tmp, "pending")}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -254,6 +254,53 @@ class MarkerIsProtected(Env):
             self.assertEqual(json.loads(run.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", tool)
         run = self.run_hook(EDIT_HOOK, {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": os.path.join(self.tmp, "x.txt")}, "cwd": ROOT})
         self.assertEqual(run.stdout.strip(), "")
+
+    def edit_hook(self, path=None, raw=None, kind="PreToolUse", tool="Edit", cwd=ROOT, **env):
+        """The decision the Edit|Write hook prints, or None when it prints nothing."""
+        event = raw if raw is not None else json.dumps({"hook_event_name": kind, "tool_name": tool, "tool_input": {"file_path": path}, "cwd": cwd})
+        run = subprocess.run([sys.executable, "-I", EDIT_HOOK], input=event, capture_output=True, text=True, env={**os.environ, **env})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)["hookSpecificOutput"]["permissionDecision"] if run.stdout.strip() else None
+
+    def test_the_state_folders_under_any_spelling(self):
+        """Pending asks (an ask) and the marker's sessions folder (a deny), by case, `..`, symlink and configured path."""
+        pending = os.path.join(self.tmp, "pending")
+        os.makedirs(pending)
+        os.makedirs(self.sessions)
+        os.symlink(pending, os.path.join(self.tmp, "alias-p"))
+        os.symlink(self.sessions, os.path.join(self.tmp, "alias-s"))
+        home = os.path.expanduser("~/.ai-setup")
+        for expected, folders in (
+                ("ask", (pending, pending.upper(), os.path.join(self.tmp, "x", "..", "pending"), os.path.join(self.tmp, "alias-p"),
+                         os.path.join(home, "pending"), os.path.expanduser("~/.AI-SETUP/Pending"))),
+                ("deny", (self.sessions, self.sessions.upper(), os.path.join(self.tmp, "x", "..", "sessions"), os.path.join(self.tmp, "alias-s"),
+                          os.path.join(home, "sessions"), os.path.expanduser("~/.AI-SETUP/sessions")))):
+            for folder in folders:
+                for tool in ("Edit", "Write", "MultiEdit"):
+                    self.assertEqual(self.edit_hook(os.path.join(folder, "a.json"), tool=tool), expected, (folder, tool))
+
+    def test_the_default_pending_folder_asks_when_the_log_of_asks_is_off(self):
+        self.assertEqual(self.edit_hook(os.path.expanduser("~/.ai-setup/pending/a.json"), AI_SETUP_PENDING_DIR="off"), "ask")
+
+    def test_a_worktree_copy_of_a_protected_file_gets_no_question(self):
+        # under <dev root>/worktrees, where scoped approvals used to ask; the folder does not have to exist
+        worktree = os.path.join(os.path.expanduser(layers.dev_root(guard.load())), "worktrees", "ai-setup", "no-such-ticket")
+        for rel in ("core/guard/guard.py", "core/policy.json", "install.py", "adapters/claude/hooks/marker_edit.py"):
+            self.assertIsNone(self.edit_hook(os.path.join(worktree, rel), cwd=worktree), rel)
+
+    def test_a_broken_edit_hook_asks_and_stays_silent_after_the_tool_ran(self):
+        for raw in ("{not json", "[]", json.dumps({"hook_event_name": "PreToolUse", "tool_input": {"file_path": "a"}, "cwd": 5})):
+            self.assertEqual(self.edit_hook(raw=raw), "ask", raw)
+        self.assertIsNone(self.edit_hook(raw='{"hook_event_name": "PostToolUse", "tool_input": 3}'))
+        self.assertIsNone(self.edit_hook(os.path.join(self.sessions, "s1", "autonomous"), kind="PostToolUse"))
+
+    def test_the_edit_hook_decisions_are_counted_in_guard_log(self):
+        log = os.path.join(self.tmp, "guard.log")
+        for path in (os.path.join(self.sessions, "s1", "autonomous"), os.path.join(self.tmp, "pending", "a.json"), os.path.join(ROOT, "README.md")):
+            self.edit_hook(path, AI_SETUP_GUARD_LOG=log)
+        with open(log) as f:
+            lines = [l.split("\t")[1:] for l in f.read().splitlines()]
+        self.assertEqual(lines, [["edit", "deny", "autonomous-marker"], ["edit", "ask", "pending-state"]])
 
     def test_mcp_calls_naming_the_marker(self):
         named = json.dumps({"path": os.path.join(self.sessions, "s1", "autonomous")})

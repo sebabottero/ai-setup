@@ -5,7 +5,7 @@ actions.log (core/guard/outcomes.py holds the logic and the limits). Never block
   PostToolUseFailure   it ran and failed: `approved`, unless the error says the permission was refused or the user interrupted
   SessionEnd           asks still unanswered: `declined` (inferred: the tool never ran)
   SessionStart         remembers the session id of this folder (run_json.py --session auto); sweep of asks left by a session that died without SessionEnd: `declined`;
-                       warns when the scoped_edit.py hook (core/guard/scope.py) is not registered in ~/.claude/settings.json"""
+                       warns when the marker_edit.py hook is not registered in ~/.claude/settings.json"""
 import json, os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
@@ -31,19 +31,19 @@ def main():
     elif kind == "SessionStart":
         outcomes.remember_session(event.get("cwd"), session)
         outcomes.sweep(session)
-        warn_if_scoped_edit_missing()
+        warn_if_marker_edit_missing()
 
 
-def warn_if_scoped_edit_missing():
-    """The only output of this hook: one line when scoped_edit.py is not wired in settings.json (protected paths in ticket
-    worktrees would not ask). It lives here because a hook that is not registered cannot report itself."""
-    import scope
+def warn_if_marker_edit_missing():
+    """The only output of this hook: one line when marker_edit.py is not wired in settings.json (edits of the autonomous-mode
+    marker would not be denied). It lives here because a hook that is not registered cannot report itself."""
+    import guard
     try:
         with open(os.path.expanduser("~/.claude/settings.json")) as f:
             settings = json.load(f)
     except (OSError, ValueError):
         return
-    problem = scope.hook_problem(settings) if isinstance(settings, dict) else None
+    problem = guard.marker_hook_problem(settings) if isinstance(settings, dict) else None
     if problem:
         print(json.dumps({"systemMessage": f"ai-setup: {problem}"}))
 
