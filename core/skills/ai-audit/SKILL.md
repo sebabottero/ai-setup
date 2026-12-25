@@ -58,7 +58,7 @@ Age means the newest file inside, not the folder's own mtime: if the second comm
 - Skip `reviews/` and `handoffs/` (deliverables) and never list the `_scratch/` root.
 - For each folder show: folder, age in days, size (`du -sh <path>`), has `.git`? (`test -d <path>/.git`).
 - Table of at most 5 rows. With more, a 3-line summary and `+N more`.
-- For folders with `.git`, same warning as the `setup-commit` cleanup: `git -C <path> status --short` (dirty) and `git -C <path> log @{u}..` (unpushed; no upstream = unpushed). Show the warning in the table and leave dirty or unpushed clones out of the block.
+- For folders with `.git`, check for dirty and unpushed clones as in step 8 of `<ai-setup>/core/skills/setup-commit/SKILL.md`. Show the warning in the table and leave dirty or unpushed clones out of the block.
 - Read-only: this check never deletes. Print one copyable block with literal paths (no variables, no `$(...)`, no globs):
   ```
   ! rm -rf <dev root>/_scratch/<topic>

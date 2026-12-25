@@ -20,7 +20,7 @@
 - New feature → sketch the design before any code. Changing one → trace how it works today, extend that path instead of
   adding a second one, and delete what ends up unused. Rewrite → first pin the behavior and invariants with tests.
   Bug → first reproduce it with a test that fails for the right reason, then fix.
-- **Smallest complete change (the ladder).** Before writing code, stop at the first rung that works: needed at all? > already in the codebase? >
+- **Smallest complete change (the ladder).** Before writing code, prefer the first rung that works: needed at all? > already in the codebase? >
   standard library or platform? > an installed dependency (never add one for a few lines)? > one readable line? > the minimum code.
   A known shortcut gets a comment `shortcut: <limit>, <when to upgrade>`. Never cut tests, validation at trust boundaries,
   error handling that prevents data loss, security, accessibility or anything asked.
