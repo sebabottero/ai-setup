@@ -63,9 +63,12 @@ class Env(unittest.TestCase):
         except OSError:
             return []
 
+    HOOK_TIMEOUT = None  # seconds; set where a hook that never returns would hang the suite
+
     def run_hook(self, script, event, **env):
         full = {**os.environ, **env}
-        return subprocess.run([sys.executable, "-I", script], input=json.dumps(event), capture_output=True, text=True, env=full)
+        return subprocess.run([sys.executable, "-I", script], input=json.dumps(event), capture_output=True, text=True, env=full,
+                              timeout=self.HOOK_TIMEOUT)
 
     def submit(self, prompt, session=None, **env):
         run = self.run_hook(MODE_HOOK, {"hook_event_name": "UserPromptSubmit", "session_id": self.session if session is None else session, "prompt": prompt}, **env)
@@ -961,6 +964,7 @@ class SlowGuardEndToEnd(Env):
     """A command the guard cannot judge in time is never left to the hook timeout: real processes, real clock."""
     HOOK = os.path.join(HOOKS, "policy_guard.py")
     GUARD = os.path.join(ROOT, "core", "guard", "guard.py")
+    HOOK_TIMEOUT = 60  # far over the hook's own limit: a broken clock fails the test instead of hanging it
 
     def timed(self, script, event):
         start = time.monotonic()
@@ -995,6 +999,19 @@ class SlowGuardEndToEnd(Env):
             self.assertRegex(line[5], r"^\(command of \d+ chars, not judged in time\)$")
         self.assertIn(f"(command of {len(SLOW_SHAPES['newlines'])} chars, not judged in time)", [l[5] for l in lines])
         self.assertEqual(len(os.listdir(os.path.join(self.tmp, "pending"))), 5)  # one per asked tool_use_id
+
+    def test_criterion_3_a_long_command_that_also_reads_a_secret_is_still_deny(self):
+        rest = "; " + SLOW_SHAPES["rm targets"]
+        commands = {"plain": "cat " + SECRET + rest, "inner string": "bash -c 'cd ~ && cat .ssh/config'" + rest,
+                    "two shells deep": """bash -c "bash -c 'cd ~ && cat .ssh/config'" """ + rest}
+        with ThreadPoolExecutor(len(commands)) as ex:
+            jobs = {n: ex.submit(self.timed, self.HOOK, self.hook_event(c, "s1", i)) for i, (n, c) in enumerate(commands.items())}
+        limit = CiTimeout.hook_timeout(self)
+        for name, job in jobs.items():
+            decision, reason, took = job.result()
+            with self.subTest(name):
+                self.assertEqual(decision, "deny", reason)
+                self.assertLess(took, limit)
 
 
 class SlowGuard(Env):
@@ -1072,6 +1089,63 @@ class SlowGuard(Env):
         self.assertEqual(text.call_count, 1)
         self.assertIn("--token=*** word", self.log_lines()[0][5])
         self.assertNotIn("abc123", self.log_lines()[0][5])
+
+    def test_criterion_1_an_alarm_lost_inside_a_callback_rings_again(self):
+        class Callback:
+            def __del__(self):
+                time.sleep(0.4)  # the first alarm goes off in here, where Python drops what it raises
+
+        def stall(*args):
+            Callback()
+            time.sleep(3)
+
+        with mock.patch.object(guard, "protected", stall), mock.patch.object(sys, "unraisablehook", lambda *a: None):
+            decision, reason = self.judge("echo hi", on=False)
+        self.assertEqual(decision, "ask", reason)
+        self.assertIn("could not judge", reason)
+
+    def test_criterion_1_no_except_exception_on_the_way_up_swallows_the_time_out(self):
+        def stall(*args):
+            try:
+                time.sleep(1)
+            except Exception:
+                pass
+
+        real = guard.protected
+        once = lambda which, seconds, interval=0, arm=signal.setitimer: arm(which, seconds, 0)  # one alarm: the repeat cannot save it
+        with mock.patch.object(guard, "protected", lambda *a: stall() or real(*a)), mock.patch.object(signal, "setitimer", once):
+            decision, reason = self.judge("echo hi", on=False)
+        self.assertEqual(decision, "ask", reason)
+        self.assertIn("could not judge", reason)
+
+    def test_criterion_2_a_deny_must_stay_a_deny_when_time_runs_out_after_it(self):
+        decision, reason = self.slow("notable", "touch " + guard.marker_path(self.session))  # a deny that is not about a secret
+        self.assertEqual(decision, "deny", reason)
+        self.assertNotIn("could not judge", reason)
+
+    def test_criterion_2_a_deny_of_the_merge_gate_stays_a_deny_when_time_runs_out_after_it(self):
+        with mock.patch.object(guard, "merge_gate", lambda *a: [("deny", "no review for this merge", "merge-without-review")]):
+            decision, reason = self.slow("rm_outside_tmp", "git merge topic")  # runs after the gate
+        self.assertEqual(decision, "deny", reason)
+        self.assertIn("no review", reason)
+
+    def test_criterion_3_a_secret_found_in_an_inner_string_stays_denied_when_time_runs_out_later(self):
+        decision, reason = self.slow("rm_outside_tmp", """bash -c "bash -c 'cd ~ && cat .ssh/config'" """)
+        self.assertEqual(decision, "deny", reason)
+        self.assertIn("is a secret", reason)
+
+    def test_criterion_3_a_long_command_that_also_reads_a_secret_is_still_deny_two_shells_deep(self):
+        command = """bash -c "bash -c 'cd ~ && cat .ssh/config'" """
+        self.assertEqual(self.judge(command, on=False)[0], "deny")  # judged in time
+        decision, reason = self.slow("protected", command)
+        self.assertEqual(decision, "deny", reason)
+
+    def test_criterion_3_eval_nesting_gets_the_same_deny_in_time_and_on_time_out(self):
+        for command in ("""eval "eval 'cd ~ && cat .ssh/config'" """, """eval "bash -c 'cd ~ && cat .ssh/config'" """):
+            with self.subTest(command):
+                self.assertEqual(self.judge(command, on=False)[0], "deny")  # judged in time
+                decision, reason = self.slow("protected", command)
+                self.assertEqual(decision, "deny", reason)
 
 
 class PolicyHookEndToEnd(Env):

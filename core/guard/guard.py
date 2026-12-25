@@ -1582,6 +1582,14 @@ def strip_body_substitution(command):
     return prefix + "x"
 
 
+def inner_strings(command, depth=0):
+    """Every command string `bash()` judges on its own: INNER, followed as many levels down as it recurses."""
+    for m in INNER.finditer(command) if depth < MAX_DEPTH else ():
+        text = m.group(2) if m.group(1) else m.group(4)
+        yield text
+        yield from inner_strings(text, depth + 1)
+
+
 def bash(command, policy, cwd=None, depth=0, line=None, until=None):
     """(decision, reason, rule): rule names what decided (a policy pattern or a check), never the command. `line` (the
     outermost command, with and without its quotes) and `until` (when rm stops looking) are passed on to the inner strings."""
@@ -1592,8 +1600,8 @@ def bash(command, policy, cwd=None, depth=0, line=None, until=None):
         DENIED = denied(hit[1])
         return DENIED
     if not depth:
-        for m in INNER.finditer(command):  # bash -c 'cd ~ && cat .ssh/x' shows its secret only from inside: look before anything slow
-            inner = secret_after_cd(m.group(2) if m.group(1) else m.group(4), policy, cwd)
+        for text in inner_strings(command):  # bash -c 'cd ~ && cat .ssh/x' shows its secret only from inside: look before anything slow
+            inner = secret_after_cd(text, policy, cwd)
             if inner and inner[0] == "deny":
                 DENIED = denied(inner[1])  # kept for a time-out; in time, the checks below decide as always
         SECRETS_CHECKED = True  # the whole text has been read for secrets

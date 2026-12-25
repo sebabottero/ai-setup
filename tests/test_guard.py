@@ -3097,6 +3097,11 @@ class Redact(unittest.TestCase):
         self.assertTrue(text.startswith("echo token=***"), text)
         self.assertLessEqual(len(text), 240)
 
+    def test_criterion_6_a_long_command_judged_in_time_is_logged_without_delay(self):
+        start = time.monotonic()
+        guard.redact("a-" * 10000)  # 20 KB: seconds without the cut, so this fails where the 200 KB case would hang
+        self.assertLess(time.monotonic() - start, 2)
+
     def test_a_key_cut_by_the_limit_is_not_logged_in_part(self):
         command = "x" * 1980 + " echo AKIA" + "Q" * 16  # the key starts inside the first 2000 chars and ends after them
         self.assertNotIn("AKIA", guard.redact(command))

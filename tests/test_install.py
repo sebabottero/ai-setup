@@ -212,6 +212,16 @@ class GuardHookBlocksOnFailure(unittest.TestCase):
         self.assertEqual(install(home).returncode, 0)
         self.check(home)
 
+    def test_criterion_4_on_a_new_install_a_second_install_changes_nothing(self):
+        home = tempfile.mkdtemp()
+        path = os.path.join(home, ".claude", "settings.json")
+        self.assertEqual(install(home).returncode, 0)
+        with open(path) as f:
+            first = f.read()
+        self.assertEqual(install(home).returncode, 0)
+        with open(path) as f:
+            self.assertEqual(f.read(), first)
+
     def test_an_existing_install_is_upgraded_and_the_users_hooks_stay(self):
         home = tempfile.mkdtemp()
         os.makedirs(os.path.join(home, ".claude"))
