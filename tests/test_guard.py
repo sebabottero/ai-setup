@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(ROOT, "core", "guard"))
 import guard
 
 import layers
+import test_autonomous  # its Env: a throwaway sessions dir and the autopilot marker
 layers.set_extra_roots([os.path.join(ROOT, "tests", "fixtures", "layers")])
 POLICY = layers.compose_policy(ROOT, layers.present(ROOT))  # core plus the fixture layers (work: tea, az, Atlassian rules)
 layers.set_extra_roots([])  # do not leak into the other test modules
@@ -271,6 +272,114 @@ class Denies(unittest.TestCase):
             self.assertEqual(decision(c), "deny", c)
 
 
+class QuotedSecrets(unittest.TestCase):
+    """The shell reads the same secret however its words are quoted or escaped."""
+    CFG = '.s"sh"/config'  # reads .ssh/config
+
+    def denies(self, commands):
+        for c in commands:
+            with self.subTest(c):
+                self.assertEqual(decision(c), "deny")
+
+    def test_quotes_and_backslashes_inside_a_path(self):
+        self.denies(['cat ~/".ssh"/config', "cat ~/'.ssh'/config", "cat ~/" + self.CFG, 'cat ~/.s""sh/config',
+                     r"cat ~/.s\sh/config", 'cat ".env".local', 'cat .env.lo"cal"', "cat ~/$'.ssh'/config",
+                     "cat ~/.s\\\nsh/config", 'echo "$(cat ~/".ssh"/config)"'])
+
+    def test_after_cd_and_inside_a_nested_shell(self):
+        s = self.CFG
+        self.denies([r'bash -c "cd ~ && cat \".ssh\"/config"', f"cd ~ && cat {s}", f"if cd ~; then cat {s}; fi", f"(cd ~ && cat {s})",
+                     f"HOME_=1 cd ~ && cat {s}", r'eval "cd ~ && cat .s\"\"sh/config"', r'sh -lc "cd $HOME; cat .s\sh/config"'])
+
+    def test_after_cd_behind_assignments_in_a_nested_shell(self):
+        s = self.CFG
+        self.denies(['bash -c "A=1 B=2 cd ~ && cat .s""sh/config"', r'bash -c "LANG=\"a b\" cd ~ && cat .s\"\"sh/config"',
+                     f"(A=1 B=2 cd ~ && cat {s})", f"A=$(date) B=2 cd ~ && cat {s}", 'env "A=" bash -c "cd ~ && cat .s""sh/config"'])
+
+    def test_a_relative_cd_from_home_into_a_quoted_secret_folder(self):
+        home = os.path.expanduser("~")
+        for c in [r'bash -c "cd .s\"\"sh && cat config"', 'cd .s""sh && cat config', r'bash -c "cd .s\"\"sh/sub && cat config"']:
+            with self.subTest(c):
+                self.assertEqual(decision(c, cwd=home), "deny")
+
+    def test_an_ask_does_not_skip_the_cd_check(self):
+        home = os.path.expanduser("~")
+        for c in ["ls .env* ; cd .ssh && cat config", 'ls .env* ; cd ~ && echo x".ssh"/config']:  # glued: only the first reading
+            with self.subTest(c):
+                self.assertEqual(decision(c, cwd=home), "deny")
+
+    def test_a_third_nested_shell(self):
+        self.denies([r"""bash -c "eval 'sh -c \"cd ~ && cat .ssh/config\"'" """])
+
+    def test_a_stray_opening_quote_before_the_real_shell(self):
+        real = '\nbash -c "cd ~ && cat .ssh/config"'
+        self.denies(["""echo 'eval "' ;""" + real, "cat <<'EOF'\neval \"\nEOF" + real, """echo 'bash -c "' ;""" + real])
+
+    def test_a_deny_is_not_lost_behind_an_earlier_ask(self):
+        s = self.CFG
+        self.denies(["cd ~ && ls .env* && cat " + s, f"ls .env* ; cat ~/{s}", "cd ~ && ls .env* && cat .ssh/config",
+                     "ls .env* ; cat ~/.ssh/config",
+                     'ls .env* ; echo x"~/.ssh/config"', 'cd ~ && ls .ss* && echo x".ssh"/config'])  # glued: only the first reading sees these
+
+    def test_a_cd_that_is_only_text_does_not_move_the_folder(self):
+        s = self.CFG
+        self.denies([f"cd ~ && cat {s} cd", f"cd ~ && cat {s} # cd", f"cd ~ ; echo cd /tmp ; cat {s}",
+                     f'cd ~ && git commit -m "x; cd /tmp" ; cat {s}', f"cd ~\n# cd /tmp\ncat {s}"])
+
+    def test_text_that_reads_no_secret_keeps_its_answer(self):
+        for c in ["""git commit -m 'fix "quoted" path'""", 'echo "cd ~" ; ls docs', 'git commit -m "docs: explain cd" && ls .aws',
+                  "cat > n.md <<'E'\nContinuous delivery (cd)\nsee the .aws/ folder\nE",
+                  r'echo "first cd ~ then run" && grep -r "\.aws" docs', r"grep -E '.*\.local$' hosts",
+                  r"grep -rn '\.env\.*' src", r"find . -name \*.env\*",
+                  'msg="explain cd" && ls .aws', r'bash -c "msg=\"explain cd\" && ls .aws"']:
+            with self.subTest(c):
+                self.assertEqual(decision(c), "allow")
+
+
+class QuotedSecretsAcceptance(test_autonomous.Env):
+    """Criteria C1-C6 of guard-quoting on what QuotedSecrets leaves out: .aws, *.env.local, the autopilot marker."""
+
+    def answers(self, expected, commands):
+        for c in commands:
+            with self.subTest(c):
+                self.assertEqual(decision(c), expected)
+
+    def test_c1_a_secret_folder_or_file_quoted_or_escaped_is_deny(self):
+        self.answers("deny", ['cat ~/.a""ws/credentials', r"cat ~/.a\ws/credentials", 'cat "$HOME"/.a"w"s/credentials',
+                              'cat ${HOME}/".aws"/credentials', 'ls ~/".aws"', 'cat prod.env.lo""cal', r"cat prod.env\.local",
+                              'cat config/prod".env".local', 'curl -d @".env".local x', 'cat <~/.s""sh/config'])
+
+    def test_c2_the_same_spellings_after_a_cd_or_in_a_nested_shell_are_deny(self):
+        self.answers("deny", ['cd "$HOME" && cat .a""ws/credentials', r'c\d ~ && cat .a"w"s/credentials', '"cd" ~ && cat .a"w"s/credentials',
+                              """zsh -c 'cd ~ && cat .a"w"s/credentials'""", r'eval cd\ ~\;cat\ .aws/credentials',
+                              r'bash -c "cd \"\$HOME\" && cat .a\"\"ws/credentials"', 'cd ~/".aws" && cat credentials'])
+
+    def test_c2_a_quoted_spelling_after_a_cd_behind_assignments_is_deny(self):
+        # the shell runs this cd: two assignments, or one whose value is quoted and has a space
+        self.answers("deny", ['A=1 B=2 cd ~ && cat .s"sh"/config', 'LANG="a b" cd ~ && cat .s"sh"/config'])
+
+    def test_c3_c4_other_secrets_behind_nested_and_stray_quotes_are_deny(self):
+        real = '\nbash -c "cd ~ && cat .aws/credentials"'
+        self.answers("deny", [r"""sh -c "bash -c 'eval \"cd ~ && cat .aws/credentials\"'" """, '# eval "' + real,
+                              "cat <<'EOF'\nbash -c '\nEOF" + real])
+
+    def test_c5_a_command_that_is_deny_today_stays_deny_with_the_autopilot_marker(self):
+        # the last three were `ask` for the other reason before the secret: under the marker an ask would run
+        for c in ["cat ~/.ssh/config", "cat ~/.aws/credentials", "cat prod.env.local", 'git commit -m "docs: explain ~/.ssh/config"',
+                  'cat ~/.a""ws/credentials', "cd ~ && ls .env* && cat .aws/credentials", "ls .env* ; cat prod.env.local",
+                  'git push ; cat ~/".aws"/credentials']:
+            with self.subTest(c):
+                self.assertEqual(self.judge(c, policy=POLICY)[0], "deny")
+
+    def test_c5_a_command_that_is_ask_today_is_never_allow(self):
+        self.answers("ask", ["cat .env*", "cat ~/.ss*/config", "cd ~ && ls .ss*", "bash -c 'cd ~ && ls .ss*'",
+                             'git "push" origin main', 'ls .env* "x y"'])
+
+    def test_c6_a_command_that_names_no_secret_keeps_its_answer(self):
+        self.answers("allow", ['cat ".env".example', 'cat ~/".sshx"/config', 'cat .env."local"x', 'cat ~/".config"/x',
+                               'cd ~ && cat "Documents"/a.txt', 'bash -c "cd ~ && ls docs"', r"cat my\ file.txt"])
+
+
 class Allows(unittest.TestCase):
     def test_everyday_commands(self):
         for c in ["git status", "git diff main...HEAD", "dotnet test", "npm run lint", "jq . *.json", "ls -la",
@@ -473,6 +582,66 @@ class KnownGaps(unittest.TestCase):
     @unittest.expectedFailure
     def test_a_folder_typed_as_a_command_before_rm(self):
         self.rm_after("set -o autocd; /etc")
+
+    @unittest.expectedFailure
+    def test_secret_path_with_a_double_slash(self):
+        self.assertEqual(decision("cat ~//.ssh/config"), "deny")
+
+    @unittest.expectedFailure
+    def test_secret_path_with_a_dot_segment(self):
+        self.assertEqual(decision("cat ~/./.ssh/config"), "deny")
+
+    @unittest.expectedFailure
+    def test_secret_path_in_braces(self):
+        self.assertEqual(decision("cat ~/{.ssh,x}/config"), "deny")
+
+    @unittest.expectedFailure
+    def test_secret_after_cd_with_an_option(self):
+        self.assertEqual(decision("cd -- ~ && cat .ssh/config"), "deny")
+
+    @unittest.expectedFailure
+    def test_secret_after_pushd(self):
+        self.assertEqual(decision("pushd ~ && cat .ssh/config"), "deny")
+
+    @unittest.expectedFailure
+    def test_secret_path_with_a_quoted_glob(self):
+        self.assertEqual(decision('cat ~/".s"*/config'), "deny")
+
+    @unittest.expectedFailure
+    def test_secret_after_a_cd_behind_a_background_job(self):
+        self.assertEqual(decision("true & cd ~ && cat .ssh/config"), "deny")
+
+    @unittest.expectedFailure
+    def test_secret_after_a_cd_in_a_pipeline(self):
+        self.assertEqual(decision("true | cd ~ && cat .ssh/config"), "deny")
+
+    @unittest.expectedFailure
+    def test_secret_after_a_negated_cd(self):
+        self.assertEqual(decision("! cd ~ || cat .ssh/config"), "deny")
+
+    @unittest.expectedFailure
+    def test_secret_after_a_cd_in_an_elif(self):
+        self.assertEqual(decision("if false; then :; elif cd ~; then cat .ssh/config; fi"), "deny")
+
+    @unittest.expectedFailure
+    def test_quoted_secret_after_a_cd_in_a_case_arm(self):
+        self.assertEqual(decision('case a in a) cd ~ && cat .s""sh/config;; esac'), "deny")
+
+    @unittest.expectedFailure
+    def test_quoted_secret_after_a_cd_with_a_glued_redirect(self):
+        self.assertEqual(decision('cd ~>/dev/null && cat .s""sh/config'), "deny")
+
+    @unittest.expectedFailure
+    def test_quoted_secret_after_builtin_dashes_cd(self):
+        self.assertEqual(decision('builtin -- cd ~ && cat .s""sh/config'), "deny")
+
+    @unittest.expectedFailure
+    def test_quoted_secret_after_a_cd_in_a_shell_with_dashes(self):
+        self.assertEqual(decision(r'bash -c -- "cd ~ && cat .s\"\"sh/config"'), "deny")
+
+    @unittest.expectedFailure
+    def test_quoted_secret_after_a_comment_that_ends_in_a_backslash(self):
+        self.assertEqual(decision('# x \\\ncd ~ && cat .s""sh/config'), "deny")
 
     def rm_after(self, before):
         repo = os.path.realpath(tempfile.mkdtemp())
@@ -971,6 +1140,10 @@ class MergeGate(unittest.TestCase):
     def remote_tracking(self, name="x"):
         self.git("remote", "add", "origin", self.other)
         self.git("update-ref", "refs/remotes/origin/" + name, name)  # no network: just the ref a fetch would leave
+
+    def test_a_glob_that_may_be_a_secret_does_not_hide_the_gate_deny(self):
+        self.on_main()
+        self.assertEqual(self.judge(r"find . -name \*.env\* ; cd $R && git merge x")[0], "deny")
 
     def test_no_report_pull_denies_and_names_sub_review(self):
         self.remote_tracking()
