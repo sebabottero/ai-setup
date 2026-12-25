@@ -45,13 +45,10 @@
   5. **Next action:** last line.
 - If I corrected the same thing twice in a session, suggest `/clear` and a better prompt.
 - Outside the sandbox, work without asking only while it writes inside `{{DEV}}`, the scratchpad or tmp.
-  Scratch dirs: use a fixed path under `$TMPDIR` or the scratchpad and never `rm` it: `P=$(mktemp -d)` + `rm -rf "$P"`
-  triggers an `rm-outside-tmp` ask because the guard cannot resolve a command substitution.
-  A literal assigned in the same command (`S=/tmp/x; rm -rf $S/a`, a plain literal) is resolved and passes, as long as it is
-  assigned before the rm and not reassigned, unset or conditional (`false && S=...`).
-  `rm` of what this session created (born after it started, untracked, inside `{{DEV}}` or `owned_zones`) and of caches like
-  `__pycache__` runs without asking, so clean up your own scratch files instead of leaving them.
-  `rm` of a literal path inside a `scratch_zones` folder (policy, per layer) runs without asking, whatever its age; the zone root, globs, `..` and repos inside still ask.
+  `rm` runs without asking in tmp and inside a layer's `rm_zones` folders, except what would lose real work: a repo, a
+  `.git`, a secret or `*.env` file, the setup's own rules, a zone itself or a top folder of `{{DEV}}`. A glob, `$(...)` or an unresolved
+  variable still asks (a literal assigned in the same command, `S=/tmp/x; rm -rf $S/a`, is resolved). In a zone, write
+  absolute paths and keep `mv` and `ln` on a separate line.
 - If something is still blocked by the sandbox (a write to `~/.claude`, the regeneration of `build/AGENTS.md`), do not
   retry and do not interrupt me per step: keep working, collect every blocked command and give them to me at the end
   of the task in ONE copyable block, each with a `! ` prefix. After `claude mcp add`, remind me to restart the session.

@@ -173,20 +173,8 @@ class SessionStartDir(Env):
             f.write("1700000000.0")
         self.submit("autopilot:")
         self.assertTrue(self.on())
-        self.assertEqual(guard.session_start({"session": "s1"}), 1700000000.0)
-
-    def test_the_start_time_lives_in_the_directory_when_there_is_one(self):
-        self.marker()
-        first = guard.session_start({"session": "s1"})
-        self.assertTrue(os.path.isfile(os.path.join(self.sessions, "s1", "start")))
-        self.assertEqual(guard.session_start({"session": "s1"}), first)
-
-    def test_the_sweep_leaves_a_session_directory_alone(self):
-        path = self.marker()
-        old = time.time() - 40 * 86400
-        os.utime(os.path.dirname(path), (old, old))
-        guard.session_start({"session": "other"})
-        self.assertTrue(os.path.exists(path))
+        with open(os.path.join(self.sessions, "s1", "start")) as f:
+            self.assertEqual(f.read(), "1700000000.0")
 
 
 class MarkerIsProtected(Env):

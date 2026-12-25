@@ -1,6 +1,6 @@
 """core/guard/guard.py: what it must ask or deny, and the gaps only the OS sandbox closes."""
 from pathlib import Path
-import os, shutil, subprocess, sys, tempfile, time, unittest
+import itertools, os, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 os.environ["AI_SETUP_GUARD_LOG"] = "off"  # the hook and plugin tests below run the guard for real: keep them out of ~/.ai-setup
@@ -462,278 +462,119 @@ class KnownGaps(unittest.TestCase):
         c = "cd $(git rev-parse --git-common-dir) && echo x > config && git push origin ai/x"
         self.assertNotEqual(guard.decide({"tool": "bash", "command": c, "cwd": ROOT}, policy)[0], "allow")
 
+    @unittest.expectedFailure
+    def test_rm_of_a_variable_under_tmp(self):
+        self.assertNotEqual(decision("rm -rf /tmp/$X"), "allow")  # X=../etc leaves tmp: the prefix alone is read
 
-@unittest.skipUnless(hasattr(os.stat_result, "st_birthtime"), "needs file birth times (macOS)")
-class DeletesWhatTheSessionCreated(unittest.TestCase):
-    """rm asks outside tmp, except for what this session created (born after it started), caches the tools rebuild, and
-    only inside an owned zone. The zone lives inside the repo because tmp is already allowed."""
-    def setUp(self):
-        self.zone = os.path.realpath(tempfile.mkdtemp(prefix=".owned-zone-", dir=ROOT))
-        self.addCleanup(shutil.rmtree, self.zone, True)
-        sessions = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, sessions, True)
-        os.environ["AI_SETUP_SESSIONS_DIR"] = sessions
-        self.addCleanup(os.environ.pop, "AI_SETUP_SESSIONS_DIR", None)
-        self.start = time.time() - 100
-        with open(os.path.join(sessions, "t1"), "w") as f:
-            f.write(repr(self.start))
-        self.policy = dict(POLICY, owned_zones=[self.zone])
+    @unittest.expectedFailure
+    def test_a_shell_function_that_changes_folder_before_rm(self):
+        self.rm_after("z /etc")  # the user's own function (zsh-z): unreadable here
 
-    def make(self, name, old=False, folder=False):
-        path = os.path.join(self.zone, name)
-        os.makedirs(path) if folder else (os.makedirs(os.path.dirname(path), exist_ok=True), open(path, "w").close())
-        if old:  # an mtime before the birth time moves the birth time back: the file now predates the session
-            os.utime(path, (self.start - 1000, self.start - 1000))
-        return path
+    @unittest.expectedFailure
+    def test_a_folder_typed_as_a_command_before_rm(self):
+        self.rm_after("set -o autocd; /etc")
 
-    def run_rm(self, command, cwd=None, session="t1"):
-        event = {"tool": "bash", "command": command, "cwd": cwd or self.zone}
-        if session:
-            event["session"] = session
-        return guard.decide(event, self.policy)[0]
-
-    def test_what_the_session_created_goes_without_asking(self):
-        self.make("new.txt"); self.make("gen/a/b.txt"); self.make("empty", folder=True); self.make("sub/x.txt")
-        for c in ["rm new.txt", "rm -rf gen", "rmdir empty", "cd sub && rm x.txt", "rm -f ./new.txt", f"rm {self.zone}/new.txt"]:
-            self.assertEqual(self.run_rm(c), "allow", c)
-
-    def test_caches_go_even_when_older_than_the_session(self):
-        self.make("__pycache__/a.pyc", old=True); self.make(".pytest_cache/v", old=True); self.make("m.pyc", old=True)
-        for c in ["rm -rf __pycache__", "rm -rf .pytest_cache", "rm m.pyc"]:
-            self.assertEqual(self.run_rm(c), "allow", c)
-
-    def test_what_was_there_before_still_asks(self):
-        self.make("old.txt", old=True); self.make("new.txt"); self.make("mixed/new.txt"); self.make("mixed/old.txt", old=True)
-        for c in ["rm old.txt", "rm -rf mixed", "rm new.txt old.txt", "rm -rf mixed/old.txt"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-
-    def test_tracked_files_still_ask(self):
-        self.make("repo", folder=True)
-        subprocess.run(["git", "init", "-q", os.path.join(self.zone, "repo")], check=True)
-        self.make("repo/f.txt")
-        subprocess.run(["git", "-C", os.path.join(self.zone, "repo"), "add", "f.txt"], check=True)
-        self.assertEqual(self.run_rm("rm repo/f.txt"), "ask")
-
-    def test_what_cannot_be_judged_still_asks(self):
-        self.make("new.txt"); self.make("a/new.txt")
-        os.symlink(ROOT, os.path.join(self.zone, "link"))
-        for c in ["rm *.txt", "rm $X/new.txt", "rm -rf .", "rm -rf a/../new.txt", "rm link/LICENSE",
-                  "rm -rf .git", "cd nope; rm new.txt", "cd $D && rm new.txt", "cd - && rm new.txt",
-                  "pushd a; rm new.txt", "rm missing.txt", "find . -name new.txt -delete"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-        self.assertEqual(self.run_rm("rm -rf " + os.path.basename(self.zone), cwd=os.path.dirname(self.zone)), "ask")  # the zone itself
-        self.assertEqual(self.run_rm("rm LICENSE", cwd=ROOT), "ask")  # outside the zone
-
-    def test_bypasses_found_in_review(self):
-        self.make("keep.txt", old=True); self.make("newdir", folder=True); self.make("newdir/keep.txt"); self.make("sub/x.txt")
-        os.symlink(ROOT, os.path.join(self.zone, "lnk"))
-        self.make("newrepo", folder=True); os.makedirs(os.path.join(self.zone, "newrepo", ".GIT"))
-        self.make("dir.pyc", folder=True, old=True)
-        for c in ["rm -rf lnk/",  # rm follows a trailing slash into the link target
-                  "false && cd newdir; rm keep.txt", "echo | cd newdir; rm keep.txt", "cd newdir || true; cd ..; rm keep.txt",
-                  "false || cd newdir; rm keep.txt", "cd sub | rm keep.txt",
-                  "rm -rf newrepo",  # a repo inside holds history, any spelling of .git
-                  "rm -rf dir.pyc"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-        self.assertEqual(self.run_rm("cd newdir && rm keep.txt"), "allow")  # the && chain still follows a real cd
-
-    def test_a_cd_that_is_not_what_it_looks_like_asks(self):
-        self.make("keep.txt"); self.make("data/keep.txt", old=True); self.make("newdir/old.txt"); self.make("old.txt", old=True)
-        self.make("data/keep.txt", old=True)
-        for c in ["builtin cd data; rm keep.txt", "command cd data; rm keep.txt", "FOO=1 cd data; rm keep.txt",
-                  "time cd data; rm keep.txt", "{ cd data; rm keep.txt; }", "if true; then cd data; rm keep.txt; fi",
-                  "for i in 1; do cd data; rm keep.txt; done",
-                  'echo "x; cd newdir"; rm old.txt', "echo hi # ; cd newdir\nrm old.txt", "cat <<E\ncd newdir\nE\nrm old.txt",
-                  "echo \\; cd newdir; rm old.txt"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-
-    def test_a_cd_that_may_not_land_where_it_looks_asks_in_the_dangerous_direction(self):
-        # old x where the shell really is, new x where the guard would believe it is: a bug turns these allow
-        self.make("x", old=True); self.make("newdir/x"); self.make("my dir/x"); self.make("sub/x")
-        for c in ["cd newdir extra; rm x",  # zsh does not go to newdir
-                  "cd my dir; rm x", "cd -- newdir extra; rm x", "cd -L; rm x",
-                  "cd nope/../newdir; rm x", "cd sub/../newdir; rm x"]:  # a lexical .. is not what the shell resolves
-            self.assertEqual(self.run_rm(c), "ask", c)
-
-    def test_a_cd_that_runs_in_the_current_shell_asks_in_the_dangerous_direction(self):
-        # new x in cwd, old x where the cd really goes
-        self.make("x"); self.make("newdir/x", old=True)
-        for c in ["echo | cd newdir; rm x",  # zsh runs the last element of a pipeline in the current shell
-                  "chdir newdir; rm x", "true && chdir newdir && rm x", "cd newdir & rm x", "cd newdir &\nrm x"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-
-    def test_a_strict_cd_is_still_followed(self):
-        self.make("x", old=True); self.make("newdir/x"); self.make("my dir/x")
-        for c in ["cd newdir && rm x", "cd -- newdir && rm x", "cd -L newdir && rm x", "cd -P newdir && rm x",
-                  "cd newdir && rm x 2>&1", "cd newdir && rm x &>/dev/null", "cd newdir && rm x 2>&1 && cd ..",
-                  "cd newdir; rm x"]:
-            self.assertEqual(self.run_rm(c), "allow", c)
-
-    def test_a_lone_ampersand_splits_and_leaves_the_folder_unknown(self):
-        self.make("x"); self.make("newdir/x")
-        for c in ["cd newdir & rm x", "sleep 1 & rm /etc/hosts", "rm x & cd newdir; rm x", "true & rm x"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-        self.assertEqual(self.run_rm("cd newdir && rm x"), "allow")  # && keeps working
-        self.assertEqual(self.run_rm("rm x 2>&1"), "allow")  # redirects are not a lone &
-        self.make("y"); self.make("z")
-        self.assertEqual(self.run_rm("rm y &> /dev/null && rm z >&2"), "allow")
-
-    def test_rm_judges_the_real_shell_words(self):
-        self.make("new dir/f"); self.make("a"); self.make("a;b", old=True); self.make("x=y", old=True)
-        self.make("n.txt"); self.make("-oldie", old=True); self.make("p q", old=True); self.make("p"); self.make("q")
-        self.assertEqual(self.run_rm('rm "new dir"'), "allow")  # one word, and it is new
-        for c in ['rm "a;b"', "rm 'a;b'", "rm a\\;b", "rm x=y n.txt", 'rm "x=y"', "rm -- n.txt -oldie", "rm -- ./n.txt -oldie",
-                  'rm "p q"', "rmdir --parent d"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-        self.assertEqual(self.run_rm("rm p q"), "allow")  # two real words: both new
-
-    def test_xargs_gives_rm_targets_nobody_read(self):
-        self.make("n.txt")
-        for c in ["xargs rm -f n.txt", "echo x | xargs rm", "echo x | xargs -I {} rm {}", "echo n.txt | xargs -n1 rm -f",
-                  "echo x | xargs rm /tmp/ok", "find . | xargs rmdir"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-
-    def test_rmdir_parent_is_rmdir_p(self):
-        self.make("oldempty", old=True, folder=True); self.make("oldempty/newsub", folder=True)
-        for c in ["rmdir --parents oldempty/newsub", "rmdir --parent oldempty/newsub", "rmdir --par oldempty/newsub", "rmdir --p oldempty/newsub", "rmdir -p oldempty/newsub"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-        self.assertEqual(self.run_rm("rmdir oldempty/newsub"), "allow")
-
-    def test_a_wrapper_that_takes_a_command_string_is_judged_like_rm(self):
-        self.make("new.txt"); self.make("old.txt", old=True)
-        for c in ["env -S 'rm old.txt'", "env -i -S 'rm old.txt'", "env A=1 -S 'rm old.txt'", "sudo -s 'rm old.txt'",
-                  "env -S 'rm -f old.txt'", "env -S 'rm new.txt old.txt'",
-                  "env rm old.txt", "env -i rm old.txt", "env A=1 rm old.txt"]:  # the plain env forms already asked: a guard
-            self.assertEqual(self.run_rm(c), "ask", c)
-        for c in ["env rm new.txt", "env -i rm new.txt", "env -S 'rm new.txt'"]:
-            self.assertEqual(self.run_rm(c), "allow", c)
-
-    def test_text_that_confuses_the_quote_aware_split_still_judges_every_guess(self):
-        self.make("p q"); self.make("p", old=True); self.make("q", old=True)
-        for c in ["rm \"p q\"; echo $'\\''; rm p q", "rm \"p q\"\necho $'\\''\nrm p q", "rm \"p q\"; cat <<'E'\nit's\nE\nrm p q"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-
-    def test_case_insensitive_tracked_names_and_rmdir_p(self):
-        self.make("repo", folder=True)
-        subprocess.run(["git", "init", "-q", os.path.join(self.zone, "repo")], check=True)
-        self.make("repo/README.md")
-        subprocess.run(["git", "-C", os.path.join(self.zone, "repo"), "add", "README.md"], check=True)
-        self.assertEqual(self.run_rm("rm repo/readme.md"), "ask")
-        self.make("oldempty", old=True, folder=True); self.make("oldempty/newsub", folder=True)
-        self.assertEqual(self.run_rm("rmdir -p oldempty/newsub"), "ask")
-
-    def test_a_git_failure_is_not_proof_of_untracked(self):
-        self.make("repo", folder=True)
-        subprocess.run(["git", "init", "-q", os.path.join(self.zone, "repo")], check=True)
-        self.make("repo/f.txt")
-        subprocess.run(["git", "-C", os.path.join(self.zone, "repo"), "add", "f.txt"], check=True)
-        with mock.patch.object(guard.subprocess, "run", return_value=subprocess.CompletedProcess([], 128, "", "fatal: detected dubious ownership")):
-            self.assertEqual(self.run_rm("rm repo/f.txt"), "ask")
-
-    def test_tracked_caches_still_ask(self):
-        self.make("repo", folder=True)
-        subprocess.run(["git", "init", "-q", os.path.join(self.zone, "repo")], check=True)
-        self.make("repo/.DS_Store", old=True)
-        subprocess.run(["git", "-C", os.path.join(self.zone, "repo"), "add", ".DS_Store"], check=True)
-        self.assertEqual(self.run_rm("rm repo/.DS_Store"), "ask")
-
-    def test_scratch_folder_through_a_variable_assigned_in_the_same_command(self):
-        self.make("scratch/in.wav"); self.make("scratch/out.m4a")
-        s = os.path.join(self.zone, "scratch")
-        for c in [f"S={s}; ls $S; rm $S/in.wav $S/out.m4a; rmdir $S", f"S={s}\nls $S\nrm $S/in.wav $S/out.m4a\nrmdir $S"]:
-            self.assertEqual(self.run_rm(c), "allow", c)
-
-    def test_a_variable_that_cannot_be_resolved_still_asks(self):
-        self.make("scratch/in.wav"); self.make("scratch/old.wav", old=True)
-        s = os.path.join(self.zone, "scratch")
-        for c in [f"rm $S/in.wav", f"S=$(mktemp -d); rm $S/in.wav", f"S={s}; S=/x; rm $S/in.wav", f"S={s}; read S; rm $S/in.wav",
-                  f"false && S={s}; rm $S/in.wav", f"S={s}; rm $S/old.wav", f"S=/usr/local/share; rm $S/in.wav",
-                  f"S=/Users/nobody/x; rm $S/in.wav", f"S={s}; rm -rf $S/../*"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-
-    def test_without_a_known_session_start_only_caches_go(self):
-        self.make("new.txt"); self.make("__pycache__", folder=True)
-        self.assertEqual(self.run_rm("rm new.txt", session=None), "ask")
-        self.assertEqual(self.run_rm("rm new.txt", session="other"), "ask")  # first seen now: new.txt predates it
-        self.assertEqual(self.run_rm("rm -rf __pycache__", session=None), "allow")
-
-    def test_outside_every_zone_still_asks(self):
-        self.policy = dict(POLICY)  # no owned_zones, and dev_root is the whole home: no zone
-        self.make("new.txt"); self.make("__pycache__", folder=True)
-        for c in ["rm new.txt", "rm -rf __pycache__"]:
-            self.assertEqual(self.run_rm(c), "ask", c)
-
-    def test_the_transcript_birth_is_the_session_start(self):
-        fake_home = os.path.realpath(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, fake_home, True)
-        original = guard.TRANSCRIPT_ROOT
-        guard.TRANSCRIPT_ROOT = fake_home + "/"
-        self.addCleanup(setattr, guard, "TRANSCRIPT_ROOT", original)
-        transcript = os.path.join(fake_home, "session.jsonl")
-        self.make("old.txt"); time.sleep(0.05)
-        open(transcript, "w").close()
-        self.make("new.txt")
-        event = {"tool": "bash", "cwd": self.zone, "transcript": transcript}
-        self.assertEqual(guard.decide(dict(event, command="rm new.txt"), self.policy)[0], "allow")
-        self.assertEqual(guard.decide(dict(event, command="rm old.txt"), self.policy)[0], "ask")
-        outside = os.path.join(self.zone, "t.jsonl")  # a transcript path outside the transcript folder is not believed
-        open(outside, "w").close()
-        self.assertEqual(guard.decide(dict(event, transcript=outside, command="rm new.txt"), self.policy)[0], "ask")
+    def rm_after(self, before):
+        repo = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, repo, True)
+        os.makedirs(os.path.join(repo, "zone", "x"))
+        policy = dict(POLICY, dev_root=repo, rm_zones=[os.path.join(repo, "zone")])
+        with mock.patch.object(guard, "_inside_tmp", return_value=False):
+            got = guard.decide({"tool": "bash", "command": before + "; rm -rf x", "cwd": os.path.join(repo, "zone")}, policy)[0]
+        self.assertNotEqual(got, "allow")
 
 
-class ScratchZones(unittest.TestCase):
-    """`scratch_zones`: rm is free inside a declared folder, whatever the age of what is in it and with no session. The zone
-    sits under a dev_root that is not tmp (tmp is switched off below), so only scratch_owned can be what allows."""
+class ZoneCase(unittest.TestCase):
+    """A temp dev_root with one zone (`z`) and a folder beside it (`out`). tmp is switched off, so only the zone can be what
+    allows: an "ask" on `out` and the "allow" on `z` differ in the folder alone."""
     def setUp(self):
         self.base = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.base, True)
-        self.zone = os.path.join(self.base, "_scratch")
-        self.outside = os.path.join(self.base, "outside")
-        os.makedirs(self.zone); os.makedirs(self.outside)
+        self.z = os.path.join(self.base, "area", "zone")
+        self.out = os.path.join(self.base, "area", "outside")
+        os.makedirs(self.z); os.makedirs(self.out)
         patcher = mock.patch.object(guard, "_inside_tmp", return_value=False)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.policy = dict(POLICY, dev_root=self.base, scratch_zones=[self.zone])
+        self.policy = dict(POLICY, dev_root=self.base, rm_zones=[self.z])
 
     def make(self, name, folder=False, root=None):
-        path = os.path.join(root or self.zone, name)
+        path = os.path.join(root or self.z, name)
         os.makedirs(path) if folder else (os.makedirs(os.path.dirname(path), exist_ok=True), open(path, "w").close())
-        os.utime(path, (1000, 1000))  # old: never born in a session
         return path
 
-    def rm(self, command, cwd=None, policy=None):
-        return guard.decide({"tool": "bash", "command": command, "cwd": cwd or self.base}, policy or self.policy)[0]  # no session
+    def both(self, name):
+        self.make(name); self.make(name, root=self.out)
+
+    def rm(self, command, cwd=None, **policy):
+        event = {"tool": "bash", "command": command}
+        if cwd != "":  # "": the tool sent no folder
+            event["cwd"] = cwd or self.z
+        return guard.decide(event, dict(self.policy, **policy))[0]
+
+    def check(self, expected, commands, **kwargs):
+        for c in commands:
+            self.assertEqual(self.rm(c, **kwargs), expected, c)
+
+
+class RmZones(ZoneCase):
+    """`rm_zones`: rm runs inside a declared folder unless it would lose real work. Age, session and git tracking do not matter."""
 
     def test_a_literal_path_inside_the_zone_goes_without_asking(self):
-        z = self.zone
-        self.make("topic/a.bak"); self.make("topic/b.txt"); self.make("empty", folder=True); self.make("t/a"); self.make("t2/a")
-        self.make("t3/a"); os.symlink(self.outside, os.path.join(z, "lnk"))
-        for c in [f"rm {z}/topic/a.bak", f"rm -rf {z}/topic", f"rmdir {z}/empty", f"S={z}/t2; rm $S/a", f"S={z}/t2\nrm $S/a",
-                  f"cd {z} && rm -rf t3/a", f"rm {z}/lnk", f"rm -f {z}/t/a"]:
-            self.assertEqual(self.rm(c), "allow", c)
-        self.make("t4/a")
-        self.assertEqual(self.rm("rm t4/a", cwd=z), "allow")  # a relative path, from a known folder
+        z = self.z
+        for name in ["topic/a.bak", "topic/b.txt", "t/a", "t2/a", "t3/a", "t4/a"]:
+            os.utime(self.make(name), (1000, 1000))  # old: from before any session
+        self.make("empty", folder=True); os.symlink(self.out, os.path.join(z, "lnk"))
+        self.check("allow", [f"rm {z}/topic/a.bak", f"rm -rf {z}/topic", f"rmdir {z}/empty", f"S={z}/t2; rm $S/a", f"S={z}/t2\nrm $S/a",
+                             f"cd {z} && rm -rf t3/a", f"rm {z}/lnk", f"rm -f {z}/t/a", f"rm '{z}/t/a'", "rm t4/a", "rm -rf t4/"])
+
+    def test_a_file_git_tracks_goes_without_asking(self):
+        repo = self.make("repo", folder=True)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        self.make("repo/f.txt")
+        subprocess.run(["git", "-C", repo, "add", "f.txt"], check=True)
+        self.check("allow", [f"rm {repo}/f.txt"])
 
     def test_only_the_zone_allows_it(self):
-        self.make("a"); self.make("other/a", root=self.base)
-        self.assertEqual(self.rm(f"rm {self.zone}/a"), "allow")
-        self.assertEqual(self.rm(f"rm '{self.zone}/a'"), "allow")  # the guard reads quotes like the shell: the real path is judged
-        self.assertEqual(self.rm(f"rm {self.zone}/a", policy=dict(self.policy, scratch_zones=[])), "ask")  # same file, no zone declared
-        self.assertEqual(self.rm(f"rm {self.zone}/a", policy=dict(POLICY, dev_root=self.base)), "ask")  # the key is absent
-        self.assertEqual(self.rm(f"rm {self.base}/other/a"), "ask")  # a sibling of the zone: old, not tmp, no session
+        self.both("a")
+        self.check("allow", [f"rm {self.z}/a"])
+        self.check("ask", [f"rm {self.out}/a", f"rm {self.z}/a {self.out}/a"])
+        for zones in ([], "not a list", {self.z: 1}, None, [7]):
+            self.assertEqual(self.rm(f"rm {self.z}/a", rm_zones=zones), "ask", zones)
+        self.assertEqual(guard.decide({"tool": "bash", "command": f"rm {self.z}/a", "cwd": self.z}, dict(POLICY, dev_root=self.base))[0], "ask")
+
+    def test_zones_that_are_too_wide_or_not_a_real_folder_path_are_ignored(self):
+        self.make("a")
+        link = os.path.join(self.base, "zlink")
+        os.symlink(self.z, link)
+        swapped = os.path.join(self.base, "swapped")  # a zone whose parent is a link
+        os.symlink(os.path.dirname(self.z), swapped)
+        for zone in ["/", "", "~", "zone", os.path.relpath(self.z, self.base), link, swapped + "/zone"]:
+            self.assertEqual(self.rm(f"rm {self.z}/a", rm_zones=[zone]), "ask", zone)
+        self.assertEqual(self.rm(f"rm {link}/a", rm_zones=[link]), "ask")
+        with mock.patch.dict(os.environ, {"HOME": self.z}):
+            for zone in ["~", self.z, os.path.dirname(self.z), self.base.upper()]:  # home, or a folder that holds it
+                self.assertEqual(self.rm(f"rm {self.z}/a", rm_zones=[zone]), "ask", zone)
+        with mock.patch.dict(os.environ, {"HOME": self.base}):
+            self.assertEqual(self.rm(f"rm {self.z}/a", rm_zones=["~/area/zone"]), "allow")  # ~ is expanded
+
+    def test_a_zone_outside_dev_root_counts(self):
+        self.make("a")
+        self.assertEqual(self.rm(f"rm {self.z}/a", dev_root=self.out), "allow")
 
     def test_the_zone_itself_and_what_escapes_it_asks(self):
-        z = self.zone
-        self.make("a"); self.make("proj/f"); self.make("x", root=self.outside)
-        for c in [f"rm -rf {z}", f"rm -rf {z}/", f"rm -rf {z}/.", f"rm {z}/../outside/x", f"rm {z}/*", f"rm {z}/?", f"rm {z}/[a]",
-                  f"rm -rf {z}/.git", f"rm -rf {z}/proj/.GIT", f"rm {z}/missing", "rm -rf ../outside", f"rm '{z}/*'", f'rm "{z}/a" "{z}/*"', f"rm '{z}/../outside/x'",
-                  f"rm $S/a", f"S=$(mktemp -d); rm $S/a", f"rm $(mktemp -d)/x", f"S={z}/a; S=/x; rm $S", f"false && S={z}; rm $S/a",
-                  f"find {z} -delete", f"find {z}/proj -name f -delete", f"rm {z}/a\\ b", f"rm -rf {self.base}"]:
-            self.assertEqual(self.rm(c), "ask", c)
+        z = self.z
+        self.make("a"); self.make("proj/f"); self.both("x")
+        self.check("ask", [f"rm -rf {z}", f"rm -rf {z}/", f"rm -rf {z}/.", f"rm -rf {z}/proj/.", f"rm {z}/../outside/x", f"rm {z}/*",
+                           f"rm {z}/?", f"rm {z}/[a]", f"rm {z}/missing", "rm -rf ../outside", f"rm '{z}/*'", f'rm "{z}/a" "{z}/*"',
+                           f"rm '{z}/../outside/x'", "rm $S/a", "S=$(mktemp -d); rm $S/a", "rm $(mktemp -d)/x", f"S={z}/a; S=/x; rm $S",
+                           f"false && S={z}; rm $S/a", f"find {z} -delete", f"find {z}/proj -name f -delete", f"rm {z}/a\\ b",
+                           f"rm -rf {self.base}", f"rm {z}/a {z}", f"rm {z}/a /etc/x"])
+        self.check("allow", [f"rm {z}/a {z}/a", f"rm -rf {z}/proj"])
 
     def test_shell_syntax_in_a_target_asks(self):
-        z = self.zone
-        self.make("{a,../outside/x}"); self.make("x", root=self.outside); self.make("a")
+        z = self.z
+        self.make("{a,../outside/x}"); self.make("x", root=self.out); self.make("a")
         for ch in "{}$`\\":  # each character of the class on its own, on a target that exists literally
             name = f"b{ch}c"
             if ch != "\\":
@@ -742,77 +583,192 @@ class ScratchZones(unittest.TestCase):
         self.assertEqual(self.rm(f"rm {z}/{{a,../outside/x}}"), "ask")  # brace expansion would reach outside/x
 
     def test_after_double_dash_every_word_is_a_target(self):
-        z = self.zone
-        self.make("a"); self.make("-foo", root=self.base)
-        self.assertEqual(self.rm(f"rm -rf -- {z}/a -foo"), "ask")  # -foo is a file in the folder the command runs in
-        self.assertEqual(self.rm(f"rm -rf -- {z}/a", cwd=self.base), "allow")
+        z = self.z
+        self.make("a"); self.make("-foo", root=self.out)
+        self.assertEqual(self.rm(f"rm -rf -- {z}/a -foo", cwd=self.out), "ask")  # -foo is a file in the folder the command runs in
+        self.assertEqual(self.rm(f"rm -rf -- {z}/a", cwd=self.out), "allow")
         self.assertEqual(self.rm(f"rm -- {z}/a {z}/-x"), "ask")  # missing
 
     def test_a_lookalike_prefix_asks(self):
-        self.make("x", root=self.zone + "-evil")
-        self.assertEqual(self.rm(f"rm {self.zone}-evil/x"), "ask")
+        self.make("x", root=self.z + "-evil"); self.make("x")
+        self.check("ask", [f"rm {self.z}-evil/x"])
+        self.check("allow", [f"rm {self.z}/x"])
 
     def test_a_symlink_cannot_carry_the_delete_out(self):
-        z = self.zone
-        self.make("x", root=self.outside); self.make("a"); self.make("x")  # x exists on both sides of the link
-        os.symlink(self.outside, os.path.join(z, "lnk"))
-        for c in [f"rm {z}/lnk/x", f"rm -rf {z}/lnk/", f"rm -rf {z}/lnk/x", f"cd {z}/lnk && rm x", f"rm {z}/lnk/../x"]:
-            self.assertEqual(self.rm(c), "ask", c)
-        self.assertEqual(self.rm(f"rm -rf {z}/lnk"), "allow")  # the link itself is inside the zone
-        self.assertTrue(os.path.exists(os.path.join(self.outside, "x")))
+        z = self.z
+        self.both("x"); os.symlink(self.out, os.path.join(z, "lnk"))
+        self.check("ask", [f"rm {z}/lnk/x", f"rm -rf {z}/lnk/", f"rm -rf {z}/lnk/x", f"cd {z}/lnk && rm x", f"rm {z}/lnk/../x"])
+        self.check("allow", [f"rm -rf {z}/lnk"])  # the link itself is inside the zone
 
-    def test_a_zone_that_is_a_symlink_is_ignored(self):
-        link = os.path.join(self.base, "zlink")
-        os.symlink(self.zone, link)
-        self.make("a")
-        policy = dict(self.policy, scratch_zones=[link])
-        self.assertEqual(self.rm(f"rm {link}/a", policy=policy), "ask")
-        self.assertEqual(self.rm(f"rm {self.zone}/a", policy=policy), "ask")
-        swapped = os.path.join(self.base, "swapped")  # a zone whose parent is a link
-        os.symlink(self.outside, swapped)
-        self.make("a", root=self.outside); os.makedirs(os.path.join(self.outside, "z"))
-        self.assertEqual(self.rm(f"rm {swapped}/z/a", policy=dict(self.policy, scratch_zones=[swapped + "/z"])), "ask")
+    def test_a_repo_or_its_history_asks(self):
+        z = self.z
+        self.make("proj/sub/.git/HEAD"); self.make("proj/sub/f"); self.make("upper/.GIT", folder=True); self.make("plain/f")
+        self.make("tree/.git"); self.make("tree/f")  # a linked worktree: .git is a file
+        self.make("mirror.git/f"); self.make("holder/mirror.git", folder=True)
+        for name in ["HEAD", "objects/a", "refs/a", "info/a"]:
+            self.make("bare/store/" + name)
+        self.check("ask", [f"rm -rf {z}/proj", f"rm -rf {z}/proj/sub", f"rm -rf {z}/proj/sub/.git", f"rm {z}/proj/sub/.git/HEAD",
+                           f"rm -rf {z}/upper", f"rm -rf {z}/tree", f"rm {z}/tree/.git", f"rm -rf {z}/mirror.git", f"rm {z}/mirror.git/f",
+                           f"rm -rf {z}/holder", f"rm -rf {z}/bare", f"rm -rf {z}/bare/store"])
+        self.check("allow", [f"rm -rf {z}/plain", f"rm {z}/proj/sub/f", f"rm {z}/tree/f"])
 
-    def test_zones_that_are_too_wide_or_misplaced_are_ignored(self):
-        self.make("a")
-        elsewhere = os.path.realpath(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, elsewhere, True)
-        self.make("a", root=elsewhere)
-        for zones, target in [(["/"], f"{self.zone}/a"), (["~"], f"{self.zone}/a"), ([""], f"{self.zone}/a"),
-                              ([self.base], f"{self.zone}/a"),  # dev_root itself
-                              (["_scratch"], f"{self.zone}/a"), ([os.path.relpath(self.zone, self.base)], f"{self.zone}/a"),
-                              ([elsewhere], f"{elsewhere}/a"),  # outside dev_root
-                              ("not a list", f"{self.zone}/a")]:
-            self.assertEqual(self.rm(f"rm {target}", policy=dict(self.policy, scratch_zones=zones)), "ask", zones)
-        with mock.patch.dict(os.environ, {"HOME": self.base}):
-            self.assertEqual(self.rm(f"rm {self.zone}/a", policy=dict(self.policy, scratch_zones=["~"])), "ask")
-            self.assertEqual(self.rm(f"rm {self.zone}/a", policy=dict(self.policy, scratch_zones=["~/_scratch"])), "allow")  # ~ is expanded
+    def test_a_secret_file_inside_the_folder_asks(self):
+        z = self.z
+        self.make("app/deep/er/" + SECRET); self.make("app/deep/er/f"); self.make("other/PROD" + SECRET); self.make("clean/env.local.txt")
+        self.check("ask", [f"rm -rf {z}/app", f"rm -rf {z}/app/deep", f"rm -rf {z}/other"])
+        self.check("allow", [f"rm -rf {z}/clean", f"rm {z}/app/deep/er/f"])
 
-    def test_a_repo_inside_the_zone_asks(self):
-        z = self.zone
-        self.make("proj/sub/.git/HEAD"); self.make("proj/sub/f"); self.make("plain/f")
-        for c in [f"rm -rf {z}/proj", f"rm -rf {z}/proj/sub", f"rm -rf {z}/proj/sub/.git"]:
-            self.assertEqual(self.rm(c), "ask", c)
-        self.assertEqual(self.rm(f"rm -rf {z}/plain"), "allow")
+    def test_local_settings_and_keys_that_git_usually_ignores_ask(self):
+        z = self.z
+        for name in ["location.env", "app/.env", "app2/.env.production", "app3/deep/Cert.PEM", "app4/release.jks", "app5/a.key", "environment.ts"]:
+            self.make(name)
+        self.check("ask", [f"rm {z}/location.env", f"rm {z}/app/.env"] + [f"rm -rf {z}/app{n}" for n in ("", 2, 3, 4, 5)])
+        self.check("allow", [f"rm {z}/environment.ts"])
 
-    def test_what_cannot_be_placed_asks(self):
-        z = self.zone
-        self.make("t/a"); self.make("t/b"); self.make("t/sub", folder=True)
-        self.assertEqual(self.rm("rm a", cwd=z + "/t"), "allow")
-        self.assertEqual(self.rm(f"rm -rf {z}/t", cwd=z + "/t"), "ask")  # the folder the command runs in
-        self.assertEqual(self.rm(f"rm -rf {z}/t", cwd=z + "/t/sub"), "ask")  # or inside it
-        self.assertEqual(self.rm("rm t/b", cwd=z + "/../outside"), "ask")  # relative, from elsewhere: no such file
-        self.assertFalse(guard.scratch_owned("t/a", None, self.policy))  # a relative path with no known folder
-        self.assertTrue(guard.scratch_owned(f"{z}/t/a", None, self.policy))  # an absolute one needs none
-        self.assertEqual(self.rm("cd $D && rm t/a", cwd=z), "ask")
-        self.assertEqual(self.rm(f"cd $D && rm {z}/t/a", cwd=z), "allow")
+    def test_the_setups_own_files_ask(self):
+        root = os.path.join(self.z, "setup")
+        for name in ["core/guard/guard.py", "adapters/claude/hooks/h.py", "docs/a.md"]:
+            self.make("setup/" + name)
+        with mock.patch.object(guard, "ROOT", root):
+            self.check("ask", [f"rm -rf {root}/core", f"rm -rf {root}/adapters", f"rm -rf {root}", "rm -rf setup/core"])
+            self.check("allow", [f"rm {root}/docs/a.md"])  # a direct child of ROOT holds */policy.json: it asks
 
-    def test_one_bad_target_asks_for_the_whole_command(self):
-        z = self.zone
-        self.make("a"); self.make("x", root=self.outside)
-        for c in [f"rm {z}/a {z}", f"rm {z}/a /etc/x", f"rm {z}/a {self.outside}/x", f"rm {z}/a {z}/*"]:
-            self.assertEqual(self.rm(c), "ask", c)
-        self.assertEqual(self.rm(f"rm {z}/a {z}/a"), "allow")
+    def test_top_folders_of_dev_root_and_keys_ask_whatever_the_zones_say(self):
+        base = self.base
+        for name in ["keys/x", "Keys2/x", "docs/x"]:
+            self.make(name, root=base)
+        for c in [f"rm {base}/keys/x", f"rm -rf {base}/keys", f"rm -rf {base}/docs", f"rm -rf {base}/area", f"rm -rf {base}"]:
+            self.assertEqual(self.rm(c, rm_zones=[base, os.path.dirname(base)]), "ask", c)
+        for c in [f"rm {base}/docs/x", f"rm {base}/Keys2/x"]:
+            self.assertEqual(self.rm(c, rm_zones=[base]), "allow", c)
+        self.assertEqual(self.rm(f"rm {base}/keys/x", rm_zones=[base + "/keys"], dev_root=base.upper()), "ask")  # letter case ignored
+
+    def test_a_relative_path_needs_a_folder_the_guard_knows(self):
+        self.make("t/a"); self.make("t/sub", folder=True)
+        self.check("allow", ["rm a", f"rm -rf {self.z}/t"], cwd=self.z + "/t")  # the folder the command runs in can go too
+        self.assertEqual(self.rm("cd $D && rm t/a"), "ask")
+        self.assertEqual(self.rm(f"cd $D && rm {self.z}/t/a"), "allow")
+        with mock.patch.object(guard.os, "getcwd", return_value=self.z):  # no cwd (OpenCode): the guard's own folder is not the agent's
+            self.assertEqual(self.rm("rm t/a", cwd=""), "ask")
+            self.assertEqual(self.rm(f"rm {self.z}/t/a", cwd=""), "allow")
+
+    def test_an_inner_command_string_is_not_judged_from_the_outer_folder(self):
+        self.both("x")
+        self.check("ask", [f'cd {self.out}; bash -lc "ls; rm -r x"', f'cd {self.out}; eval "ls; rm -r x"', "bash -c 'rm x'", "eval 'rm x'"])
+        self.check("allow", ["rm -r x", f"bash -c 'rm {self.z}/x'", f"eval 'rm {self.z}/x'"])
+
+    def test_what_can_change_the_folder_makes_a_relative_path_ask(self):
+        self.both("x")
+        o, z = self.out, self.z
+        self.check("ask", [f"env -C {o} rm x", f"env --chdir={o} rm x", f"sudo -D {o} rm x", f"CDPATH={o}; cd sub; rm x",
+                           "source ./f; rm x", ". ./f; rm x", "true && . ./f && rm x", f"find {o} -execdir rm x \\;", "/usr/bin/env rm x",
+                           f"eval 'c''d {o}'; rm x", f"e''nv -C {o} rm x"])
+        self.check("allow", ["rm x", "rm ./x", f"env rm {z}/x", f"sudo rm {z}/x"])
+
+    def test_a_line_that_moves_or_links_asks(self):
+        z = self.z
+        repo = self.make("repo/.git/HEAD"); self.make("bin/a"); self.make("x")
+        self.check("ask", [f"mv {z}/repo {z}/bin/ && rm -rf {z}/bin", f"ln -s {self.out} {z}/l; rm {z}/x", f"/bin/mv a b; rm {z}/x",
+                           f"mv a b; bash -c 'rm {z}/x'", f"git worktree move {z}/repo {z}/bin && rm -rf {z}/bin",
+                           f"rsync -a --remove-source-files {z}/repo/ {z}/bin/ && rm -rf {z}/bin",
+                           f"python3 -c 'import shutil;shutil.move(\"{z}/repo\",\"{z}/bin\")' && rm -rf {z}/bin",
+                           f"perl -e 'rename \"a\",\"b\"'; rm {z}/x", f"m''v a b; rm {z}/x", f"m\\v a b; rm {z}/x"])
+        self.check("allow", [f"rm -rf {z}/bin", f"rm {z}/x"])
+
+    def test_the_time_to_look_is_shared_by_the_whole_command(self):
+        for name in ["a/1", "b/1", "1", "2", "3", "4", "deep/1/2/3/4"]:
+            self.make(name)
+        z = self.z
+        with mock.patch.object(guard, "ZONE_SECONDS", 3), mock.patch.object(guard.time, "monotonic") as clock:
+            def ask_or_allow(command):
+                clock.side_effect = itertools.count()  # every look at the clock takes one second
+                return self.rm(command)
+            for c in [f"rm -rf {z}/a", f"rm -rf {z}/b", f"rm {z}/1 {z}/2"]:
+                self.assertEqual(ask_or_allow(c), "allow", c)
+            for c in [f"rm -rf {z}/a {z}/b", f"rm -rf {z}/a; rm -rf {z}/b", f"rm -rf {z}/a; bash -c 'rm -rf {z}/b'",
+                      f"rm {z}/1 {z}/2 {z}/3 {z}/4", f"rm -rf {z}/deep"]:  # many targets, or many folders
+                self.assertEqual(ask_or_allow(c), "ask", c)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads any folder")
+    def test_a_folder_that_cannot_be_read_asks(self):
+        locked = self.make("t/locked", folder=True)
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o755)
+        self.check("ask", [f"rm -rf {self.z}/t"])
+
+
+class RmShellShapes(ZoneCase):
+    """What the guard reads from the shell line itself: the folder a relative path runs in and the real words of `rm`."""
+
+    def test_a_cd_that_does_not_happen_is_not_believed(self):  # the shell stays in `out`
+        self.both("x"); self.both("my dir/x"); self.make("sub", folder=True); self.make("newdir/x")
+        z = self.z
+        self.check("ask", [f"cd {z} extra; rm x", f"cd -- {z} extra; rm x", f"cd {z}/my dir; rm x", f"false && cd {z}; rm x",
+                           f"false || cd {z}; rm x", f"cd {z} | rm x", f"cd {z} & rm x", f"cd {z} &\nrm x", f"cd {z}/nope/../newdir; rm x",
+                           f"cd {z}/sub/../newdir; rm x", f'echo "x; cd {z}"; rm x', f"echo hi # ; cd {z}\nrm x",
+                           f"cat <<E\ncd {z}\nE\nrm x", f"echo \\; cd {z}; rm x"], cwd=self.out)
+        self.check("allow", [f"cd {z} && rm x"], cwd=self.out)
+
+    def test_a_cd_the_guard_does_not_follow_asks(self):  # the shell moves to `out`, the guard must not stay in `z`
+        self.both("x")
+        o = self.out
+        self.check("ask", [f"builtin cd {o}; rm x", f"command cd {o}; rm x", f"FOO=1 cd {o}; rm x", f"time cd {o}; rm x",
+                           f"{{ cd {o}; rm x; }}", f"if true; then cd {o}; rm x; fi", f"for i in 1; do cd {o}; rm x; done",
+                           f"echo | cd {o}; rm x", f"cd {o} || true; rm x", f"chdir {o}; rm x", f"true && chdir {o} && rm x",
+                           f"pushd {o}; rm x", f"cd {o}; rm x", "cd -L; rm x", "cd - && rm x", "cd $D && rm x", "cd nope; rm x",
+                           f"rm x & cd {o}; rm x", "true & rm x", "sleep 1 & rm /etc/hosts"])
+        self.check("allow", ["rm x"])
+
+    def test_a_strict_cd_is_still_followed(self):
+        self.make("newdir/x"); self.make("my dir/x"); self.make("y"); self.make("z")
+        self.check("allow", ["cd newdir && rm x", "cd -- newdir && rm x", "cd -L newdir && rm x", "cd -P newdir && rm x",
+                             "cd newdir && rm x 2>&1", "cd newdir && rm x &>/dev/null", "cd newdir && rm x 2>&1 && cd ..",
+                             "cd newdir; rm x", "rm y &> /dev/null && rm z >&2"])
+
+    def test_rm_judges_the_real_shell_words(self):
+        for name in ["a", "p", "q", "n.txt", "new dir/f"]:
+            self.make(name)
+        for repo in ["a;b", "x=y", "-oldie", "p q"]:  # the word as a whole names a repo, its pieces name plain files
+            self.make(repo + "/.git/HEAD")
+        self.make("d", folder=True)
+        self.check("allow", ['rm "new dir/f"', "rm -rf p q"])
+        self.check("ask", ['rm -rf "a;b"', "rm -rf 'a;b'", "rm -rf a\\;b", "rm -rf x=y n.txt", 'rm -rf "x=y"', "rm -rf -- n.txt -oldie",
+                           "rm -rf -- ./n.txt -oldie", 'rm -rf "p q"', "rmdir --parent d"])
+
+    def test_text_that_confuses_the_quote_aware_split_still_judges_every_guess(self):
+        self.make("p q"); self.make("p/.git/HEAD"); self.make("q")
+        self.check("ask", ["rm \"p q\"; echo $'\\''; rm -rf p q", "rm \"p q\"\necho $'\\''\nrm -rf p q",
+                           "rm \"p q\"; cat <<'E'\nit's\nE\nrm -rf p q"])
+
+    def test_xargs_gives_rm_targets_nobody_read(self):
+        self.make("n.txt")
+        self.check("ask", ["xargs rm -f n.txt", "echo x | xargs rm", "echo x | xargs -I {} rm {}", "echo n.txt | xargs -n1 rm -f",
+                           "echo x | xargs rm /tmp/ok", "find . | xargs rmdir", "find . -name n.txt -delete"])
+
+    def test_rmdir_parent_is_rmdir_p(self):
+        self.make("e/sub", folder=True)
+        self.check("ask", [f"rmdir {p} e/sub" for p in ["--parents", "--parent", "--par", "--p", "-p", "-pv"]])
+        self.check("allow", ["rmdir e/sub"])
+
+    def test_a_wrapper_that_takes_a_command_string_is_judged_like_rm(self):
+        self.both("x")
+        o, z = self.out, self.z
+        self.check("ask", [f"env -S 'rm {o}/x'", f"env -i -S 'rm {o}/x'", f"env A=1 -S 'rm {o}/x'", f"sudo -s 'rm {o}/x'",
+                           f"env -S 'rm -f {o}/x'", f"env -S 'rm {z}/x {o}/x'", f"env rm {o}/x", f"env -i rm {o}/x", f"env A=1 rm {o}/x",
+                           "env rm x", "env -S 'rm x'"])
+        self.check("allow", [f"env rm {z}/x", f"env -i rm {z}/x", f"env -S 'rm {z}/x'"])
+
+    def test_scratch_folder_through_a_variable_assigned_in_the_same_command(self):
+        self.make("s/in.wav"); self.make("s/out.m4a")
+        s = os.path.join(self.z, "s")
+        self.check("allow", [f"S={s}; ls $S; rm $S/in.wav $S/out.m4a; rmdir $S", f"S={s}\nls $S\nrm $S/in.wav $S/out.m4a\nrmdir $S"])
+
+    def test_a_variable_that_cannot_be_resolved_still_asks(self):
+        self.both("s/in.wav")
+        s, o = os.path.join(self.z, "s"), os.path.join(self.out, "s")
+        self.check("ask", ["rm $S/in.wav", "S=$(mktemp -d); rm $S/in.wav", f"S={s}; S=/x; rm $S/in.wav", f"S={s}; read S; rm $S/in.wav",
+                           f"false && S={s}; rm $S/in.wav", f"S={o}; rm $S/in.wav", "S=/usr/local/share; rm $S/in.wav",
+                           "S=/Users/nobody/x; rm $S/in.wav", f"S={s}; rm -rf $S/../*"])
 
 
 class Log(unittest.TestCase):
