@@ -32,6 +32,7 @@ COLORS = {"yellow": "#d4a017", "green": "#2e9d5b", "blue": "#3b74e0", "purple": 
           "orange": "#e07b2e", "cyan": "#1f9fb5", "gray": "#7a8494"}
 READ_ONLY_BASH = ["git diff*", "git log*", "git show*", "git status*", "ls*", "grep *", "rg *"]
 TOOLS = ["claude", "opencode", "codex"]
+CHECK_TIMEOUT = 30  # seconds for one on_install check
 
 args = None
 HOME = None
@@ -673,6 +674,42 @@ def save_profile():
             f.write("\n")
 
 
+# ---------------------------------------------------------------- layer checks (bootstrap.json steps marked on_install)
+def check_layers():
+    """Warn, with the step's `run` as the fix, when the `check` of a marked step fails. `run` is never executed here, and a
+    dry run executes nothing: it can run without asking, and a manifest is not a protected path."""
+    for layer in SELECTED:
+        path = os.path.join(layerlib.layer_dir(ROOT, layer), "bootstrap.json")
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path) as f:
+                steps = json.load(f).get("steps", [])
+            if not isinstance(steps, list):
+                raise TypeError("steps is not a list")
+        except (OSError, ValueError, AttributeError, TypeError, RecursionError) as e:  # RecursionError: deep nesting
+            print(f"\n⚠ {path}: cannot read its steps ({e!r})")
+            continue
+        for step in steps:
+            try:
+                if step.get("on_install") is not True:
+                    continue
+                name, check, fix = step["name"], step["check"], step["run"]
+                if args.dry_run:
+                    log(f"would check: {name}")
+                    continue
+                try:
+                    ok = subprocess.run(check, shell=True, env={**os.environ, "HOME": HOME}, timeout=CHECK_TIMEOUT,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL).returncode == 0
+                except subprocess.TimeoutExpired:
+                    ok = False
+                if not ok:
+                    print(f"\n⚠ {name}: check failed\n  fix: {fix}")
+            except (OSError, ValueError, AttributeError, TypeError, KeyError) as e:
+                print(f"\n⚠ {path}: bad step ({e!r})")
+
+
 # ---------------------------------------------------------------- uninstall one layer
 def unlink_layer(removed, tool):
     """Remove from one tool the skill links, generated agents and notes that came from the given layers."""
@@ -855,6 +892,7 @@ def main():
         print("\n⚠ Skills installed outside ai-setup (not in the backup, not shared with the other tools):")
         print("\n".join("  " + p for p in UNMANAGED))
         print("  → ./install.sh --adopt [--layer name] to bring them into ai-setup, or reinstall them with ./add-skill.sh <url>")
+    check_layers()
     print("\ndone." + (" (nothing changed: this was a dry run)" if args.dry_run else ""))
 
 
