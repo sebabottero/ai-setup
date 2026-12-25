@@ -1,0 +1,42 @@
+"""core/AGENTS.md is loaded in every session: it stays short and keeps every limit. Wording checks only."""
+import os, re, unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+MAX_WORDS = 1150
+LOCAL_ENV = ".env" + ".local"
+
+
+def read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+        return f.read()
+
+
+class CoreRules(unittest.TestCase):
+    def setUp(self):
+        self.text = read("core", "AGENTS.md")
+        self.limits = re.sub(r"\s+", " ", self.text.split("## Limits", 1)[1].split("\n## ", 1)[0])
+
+    def test_criterion_2_the_file_stays_short(self):
+        words = len(self.text.split())
+        self.assertLessEqual(words, MAX_WORDS, f"core/AGENTS.md grew to {words} words: move detail to the skill, agent or hook that uses it")
+
+    def test_criterion_4_every_limit_is_still_there(self):
+        for needle in ("Push, tags, merges and writes to trackers or wikis (tickets, comments, pages): always with my explicit OK",
+                       f"Do not read or copy secrets (`{LOCAL_ENV}`, `~/.ssh`, `~/.aws`)", "Never turn a red check green",
+                       "Stage only concrete paths (`git add <paths>`, never `-A` or `.`)", "`git remote -v`",
+                       "is stored inside the work repo unless I ask", "carry no mention of AI", "Co-Authored-By"):
+            self.assertIn(needle, self.limits)
+
+    def test_sections_that_skills_and_agents_point_to_exist(self):
+        for heading in ("## Notes per project", "## Tools: choose in this order"):
+            self.assertIn(heading, self.text)
+        self.assertIn("**Smallest complete change (the ladder).**", self.text)
+
+    def test_the_engine_path_and_dev_root_reach_the_agent(self):
+        # Installed skills are links, so their own placeholders stay unresolved: the agent learns both paths here.
+        self.assertIn("{{AI_SETUP}}/", self.text)
+        self.assertIn("{{DEV}}/ai-notes/", self.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

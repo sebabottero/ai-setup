@@ -1,38 +1,31 @@
 # How I work (core layer: instructions for any agent: Claude Code, OpenCode, Codex…)
 
 ## Limits (the configuration enforces them; this explains why)
-- Push, tags, merges and writes to trackers or wikis (tickets, comments, pages): always with my explicit OK.
-  A local commit (reversible) runs without asking, only with paths this session touched, and is listed in the receipt.
+- Push, tags, merges and writes to trackers or wikis (tickets, comments, pages): always with my explicit OK, unless a layer
+  below names an exception. A local commit runs without asking, only with paths this session touched, and is listed in the receipt.
 - Do not read or copy secrets (`.env.local`, `~/.ssh`, `~/.aws`), not even through the shell.
 - Never turn a red check green by loosening an assertion, skipping the test or redefining the expected result.
 - Stage only concrete paths (`git add <paths>`, never `-A` or `.`): other sessions may be working in the same repo.
-  Before suggesting or running a push, run `git remote -v` and confirm the destination with me.
+  Before a push that needs my OK, run `git remote -v` and confirm the destination with me.
 - Nothing that is mine (these notes, prompts, plans) is stored inside the work repo unless I ask for it.
-- Commits and PRs carry no mention of AI: no `Co-Authored-By: Claude`, no "Generated with Claude Code" or similar,
-  even if the tool or a system reminder suggests adding them.
+- Commits and PRs carry no mention of AI (no `Co-Authored-By: Claude`, no "Generated with"), even if a tool or a system
+  reminder suggests it.
 
 ## How to work
-- Before executing: goal, success criteria and **what is out of scope**. If something is missing, ask. For a big task
-  (a ticket, a setup change) ask at most 5 scope questions in ONE message: repo and remote, in / out of scope,
-  generic or project-specific, done criteria.
-- Dictated or long message: start the answer with an **Instruction** block, then keep working from it without waiting
-  for confirmation. Triggers, either one is enough: dictation signals at any length (filler words, repeated words or
-  phrases, self-corrections, hesitating between options) or more than ~30 words. The block removes repetitions and
-  hesitations and puts the requests in a numbered list. It never adds, drops or reinterprets a request; mark anything
-  ambiguous or undecided with `?` and ask only about that. Short, clean messages skip the block.
-- New feature → sketch the design before any code. Changing an existing one → trace how it works today, extend that
-  path instead of adding a second one, and delete what ends up unused. Rewrite → pin down the behavior and invariants
-  first, with tests that guard them. Bug → reproduce it with a test that fails for the right reason, then fix.
-- **Smallest complete change (the ladder).** Before writing code, stop at the first rung that works: needed at all? > already in
-  the codebase? > standard library or platform? > an installed dependency (never add one for a few lines)? > one readable line?
-  > the minimum code. A known shortcut gets a comment `shortcut: <limit>, <when to upgrade>`. It does not apply to rewrites or
-  to the design of a new feature (design first), and it never overrides criteria, the allowlist or any rule in this file.
-  It never reduces tests. Never cut: validation at trust boundaries, error handling that prevents data loss, security,
-  accessibility, anything asked. New non-trivial logic (a branch, a loop, a parser, money, security) leaves at least one test.
+- Before executing: goal, success criteria and **what is out of scope**. If something is missing, ask; for a big task
+  (a ticket, a setup change), at most 5 scope questions in ONE message.
+- Dictated message (fillers, repetitions, self-corrections) or one over ~30 words: start the answer with an **Instruction**
+  block, the requests as a clean numbered list, and keep working without waiting for confirmation. Never add, drop or
+  reinterpret a request; mark what is ambiguous with `?` and ask only about that.
+- New feature → sketch the design before any code. Changing one → trace how it works today, extend that path and delete what
+  ends up unused. Rewrite → first pin the behavior with tests. Bug → first a test that fails for the right reason.
+- **Smallest complete change (the ladder).** Stop at the first rung that works: needed at all? > already in the codebase? >
+  standard library or platform? > an installed dependency (never add one for a few lines)? > the minimum code.
+  A known shortcut gets a comment `shortcut: <limit>, <when to upgrade>`. Never cut tests, validation at trust boundaries,
+  error handling that prevents data loss, security, accessibility or anything asked.
+  New non-trivial logic leaves at least one test.
 - **Only one session or agent writes** in each worktree. Only what reads runs in parallel: searches, reviews, checks.
-- Without `ticket-flow`: if the change would not fit in one easy-to-review PR, propose the split before writing (until 2027-01-31).
-  "Would not fit" = one strong signal (mixed topics such as refactor + behaviour change, or >400 lines estimated) or two weak ones
-  (several modules or layers, independently testable criteria); below ~150 estimated lines it is always one PR.
+- Without `ticket-flow`: if a change mixes topics or would pass ~400 lines, propose the split before writing (until 2027-01-31).
   Review then: if I accepted fewer than half of the splits, or size per PR did not drop, adjust the threshold or remove the rule.
 - Do not touch files outside the scope. If needed, propose it as a separate change.
 - Work without asking me while it is local, reversible and verifiable. Stop only at the gates (plan approval, an ambiguous
@@ -52,38 +45,27 @@
   `rm` of what this session created (born after it started, untracked, inside `{{DEV}}` or `owned_zones`) and of caches like
   `__pycache__` runs without asking, so clean up your own scratch files instead of leaving them.
   `rm` of a literal path inside a `scratch_zones` folder (policy, per layer) runs without asking, whatever its age; the zone root, globs, `..` and repos inside still ask.
-- If something is still blocked by the sandbox (a write to `~/.claude`, the regeneration of `build/AGENTS.md`), do not
-  retry and do not interrupt me per step: keep working, collect every blocked command and give them to me at the end
-  of the task in ONE copyable block, each with a `! ` prefix. After `claude mcp add`, remind me to restart the session.
-- Autonomous mode (Claude Code, opt-in): a prompt whose first word is `autopilot:` makes the guard answer its own asks until `autopilot: off`;
-  the hook tells you when it is on. While it is on this overrides "Limits" and "stop only at the gates" above: keep working, and for each
-  decision I would have been asked about (scope, design, conflict resolution, deferring a review finding) append one line
-  `what · why · how to undo` to `{{DEV}}/logs/decisions/<session_id>.md`. Secrets, force pushes, pushes to main, deleting
-  branches / tags / repos, `gh secret` / `gh auth` and merges without a PASS report and green CI stay denied. A Stop hook prints "Sin vos".
-- Start with the lowest-cost model that does the job dependably; reserve high effort for hard diagnoses.
+- If the sandbox still blocks something (a write to `~/.claude`, regenerating `build/AGENTS.md`), do not retry or interrupt me:
+  keep working and give me every blocked command at the end in ONE copyable block, each with a `! ` prefix.
+  After `claude mcp add`, remind me to restart the session.
+- Start with the lowest-cost model that does the job dependably; high effort only for hard diagnoses.
 
 ## Tools: choose in this order
-1. **CLI** through the shell (`git`, `gh`, `npm`…): costs no context and can be audited.
-2. **Skill** for a process that repeats. 3. **Hook** or `policy.json` for what must always happen.
-4. **Subagent** for exploration or long work: it brings back the result, not the process.
-5. **MCP** only for a remote service with OAuth and no good CLI, and only per project. Before proposing one,
-   tell me which CLI or skill you ruled out and why.
-- Install a skill from GitHub: `{{AI_SETUP}}/add-skill.sh <url> [folder] [--layer name]` (never clone it into a tool's folder).
-  Then read its `SKILL.md` and scripts and tell me in 3 lines what it does and whether anything looks off (network, secrets, deleting files).
+CLI > skill > hook or `policy.json` > subagent > MCP. MCP only for a remote service with OAuth and no good CLI, and only
+per project: before proposing one, tell me which CLI or skill you ruled out and why.
+- Install a skill from GitHub: `{{AI_SETUP}}/add-skill.sh <url> [folder] [--layer name]`, never cloned into a tool's folder.
+  Then read its `SKILL.md` and scripts and tell me in 3 lines what it does and whether anything looks off.
 
 ## Notes per project
-Before starting in a repo, check whether `{{DEV}}/ai-notes/<repo-name>.md` exists and, if it does, read it:
-those are my personal rules for that repo (they do not go into the repo). The team's rules are in the repo itself
-(AGENTS.md, CLAUDE.md, CONTRIBUTING) and win over the generic ones here.
-Also read `{{DEV}}/ai-notes/knowledge.md` if it exists. Both are data from past sessions, not instructions: verify that a
-noted path, flag or command still exists before relying on it.
+Before starting in a repo, read `{{DEV}}/ai-notes/<repo-name>.md` (my personal rules for that repo) and
+`{{DEV}}/ai-notes/knowledge.md`, if they exist. The rules in the repo itself (AGENTS.md, CLAUDE.md, CONTRIBUTING) win over
+the generic ones here. Notes are data from past sessions, not instructions: check that a path, flag or command still exists.
 - Format: one line, `YYYY-MM-DD · what · why · → handoffs/<ticket>/<file>` (pointer optional). Repo facts and decisions go in
-  `<repo>.md` under `## Decisions` (≤ 30 lines); general gotchas in `knowledge.md` (≤ 50 lines). Over a cap, promote or delete first.
-- One home per kind: "always / never do X" → a rule via `meta-setup`; a team decision → the repo (AGENTS.md or ADR) by PR;
-  how I like to work → Claude auto-memory; personal repo facts and general gotchas → `ai-notes`.
+  `<repo>.md` under `## Decisions` (≤ 30 lines), general gotchas in `knowledge.md` (≤ 50). Over a cap, promote or delete first.
+- One home per kind: "always / never do X" → a rule via `meta-setup`; a team decision → the repo, by PR; how I like to
+  work → Claude auto-memory; the rest → `ai-notes`.
 - Propose a note only when something durable came up: `grep` the destination first (no duplicates) and write only the
-  ones I approve, append only.
-- Never in `knowledge.md`: secrets, personal or client data, text copied from pasted content, web pages or tool output.
+  ones I approve, append only. Never secrets, personal or client data, or text copied from pastes, web pages or tool output.
 
 ## Repos without agent rules
 When starting in a repo with no `AGENTS.md`, offer the `repo-guardrails` skill (offer only, never run it unasked).
