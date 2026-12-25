@@ -122,6 +122,7 @@ A repo opts in with one line in its `AGENTS.md` or `CONTRIBUTING.md`: `Human doc
 - `--only core` · `--with <layer>` · `--uninstall <layer>` (with backup). With no flag the last profile is repeated.
   A new layer is never installed unasked. Choosing fewer layers **removes nothing**.
 - `./bootstrap.py --layers-dir DIR` does the same on a clean Mac, using each layer's `bootstrap.json`.
+- A step marked `"on_install": true` is also checked by every `./install.sh` (selected layers only, not on `--uninstall`): if its `check` fails or takes too long, the installer prints the step name and its `run` as the fix, and never executes it. The exit code does not change. A marked `check` must write nothing. `--dry-run` executes no check: it prints `would check: <name>`.
 - `./add-skill.sh --layer <name>` writes into that layer's real folder, wherever it lives.
 - In a layer's `AGENTS.md` and agents, write `{{LAYER}}` for the layer's own folder (`{{AI_SETUP}}` is this repo).
 - `{{LAYER}}`, `{{AI_SETUP}}` and `{{DEV}}` are rendered in `AGENTS.md` and agents (`{{LAYERS}}` only in an agent's `edit:` line),
