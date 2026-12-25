@@ -2,7 +2,7 @@ Read when stage 4 applies after the PR is open (a different tree or high tier, s
 
 ## Re-review, cleanup
 - **Different tree, or high tier:**
-  Security review: re-run only if the fix diff touches a sensitive path or an earlier `security:` row was blocking/major.
+  Security review: `security.md` ("Re-run") says whether it runs again.
   Run `sub-review` on the committed change against `criteria.md` (only slice K's criteria with `## Slices`). Its brief carries only the commit, the path to `criteria.md`, the report path, "slice K" when there are slices, and the exact `review_report.py log --dir <worktree> --stage 4` command; no summary of what was built or passed. `header` keeps the stage 3 report as `<branch>.r<N>.md`.
   - blocking or major: stop and show it; nothing is fixed or pushed on its own. I decide whether a fix commit goes in the same PR (the one exception to "no intermediate commits"); then this stage runs again on the new commit, within the 2-round cap.
   - Otherwise report the result to me; nits do not block.
