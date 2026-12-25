@@ -1300,10 +1300,11 @@ def gate_gh_merge(directory, args, policy, no_review):
 # --- rm inside the zones -------------------------------------------------------------------------------------------
 # `rm_zones` of a layer: folders where deleting does not ask, unless it would lose real work (a repo, a secret, the setup).
 ZONE_SECONDS = 3  # to look through the targets of the whole command line: the hook is killed at 10 s and then the command RUNS
-LOCAL_FILES = ["*.env", ".env.*", "*.pem", "*.key", "*.p12", "*.jks", "*.keystore"]  # git usually ignores them: no way back
-MOVES = re.compile(r"(?<![\w-])(?:mv|ln|rsync|move|rename)(?![\w./-])")  # a repo may be moved or linked into the target before the rm runs
+LOCAL_FILES = ["*.env", ".env.*", "*.pem", "*.key", "*.p12", "*.p8", "*.pfx", "*.jks", "*.keystore", "id_rsa", "id_ed25519",
+               "credentials.json", "*.tfvars", "*.tfstate", "*.local.json"]  # git usually ignores them: no way back
+MOVES = re.compile(r"(?<![\w-])(?:g?mv|g?ln|zmv|rsync|move|rename\w*|replace)(?![\w./-])")  # a repo may be moved or linked into the target before the rm runs
 # what can make a relative path name another folder than the one the guard follows
-ELSEWHERE = re.compile(r"(?<![\w.-])(?:env|sudo|eval|CDPATH|source|-execdir|-okdir)(?![\w-])|(?:^|[;&|\n({]|\b(?:then|do|else|builtin|command)\b)\s*\.\s")
+ELSEWHERE = re.compile(r"(?<![\w.-])(?:env|sudo|eval|CDPATH|source|-execdir|-okdir)(?![\w-])|(?:^|[\s;&|({])\.[ \t]+[^\s;&|)-]")
 
 
 def sessions_dir():
@@ -1353,7 +1354,7 @@ def _zone_target(target, here, line, policy, until):
         return False
     path = os.path.expanduser(target)
     if not os.path.isabs(path):
-        if here is None or ELSEWHERE.search(line):
+        if here is None or ELSEWHERE.search(line) or CD_WORD.search(line) and re.search(r"[()`]", line):  # a subshell's cd moves nothing
             return False
         path = os.path.join(here, path)
     path = os.path.normpath(path)

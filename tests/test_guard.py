@@ -623,6 +623,9 @@ class RmZones(ZoneCase):
         for name in ["location.env", "app/.env", "app2/.env.production", "app3/deep/Cert.PEM", "app4/release.jks", "app5/a.key", "environment.ts"]:
             self.make(name)
         self.check("ask", [f"rm {z}/location.env", f"rm {z}/app/.env"] + [f"rm -rf {z}/app{n}" for n in ("", 2, 3, 4, 5)])
+        for name in ["AuthKey.p8", "cert.pfx", "id_rsa", "id_ed25519", "credentials.json", "prod.tfvars", "terraform.tfstate", "settings.local.json"]:
+            self.make("more/" + name)
+            self.assertEqual(self.rm(f"rm {z}/more/{name}"), "ask", name)
         self.check("allow", [f"rm {z}/environment.ts"])
 
     def test_the_setups_own_files_ask(self):
@@ -665,6 +668,18 @@ class RmZones(ZoneCase):
                            f"eval 'c''d {o}'; rm x", f"e''nv -C {o} rm x"])
         self.check("allow", ["rm x", "rm ./x", f"env rm {z}/x", f"sudo rm {z}/x"])
 
+    def test_a_cd_inside_a_subshell_is_not_believed(self):  # the shell never leaves `out`
+        self.both("x")
+        z = self.z
+        self.check("ask", [f"(true; cd {z}; true); rm -rf x", f"(set -e; cd {z}; ls); rm x", f"echo $(true; cd {z}; ls); rm x",
+                           f"echo `true; cd {z}; ls`; rm x", f"cat <(true; cd {z}; ls); rm x", f"(true; cd {z} && true) && rm x"], cwd=self.out)
+        self.check("allow", [f"cd {z}; rm x", f"(true; cd {z}; true); rm {z}/x"], cwd=self.out)
+
+    def test_a_dot_source_anywhere_a_command_can_start_asks(self):
+        self.make("x")
+        self.check("ask", ["FOO=1 . f; rm x", "time . f; rm x", "! . f; rm x", "if . f; then rm x; fi"])
+        self.check("allow", ["find . -name y; rm x", "ls .; rm x", "ls .\nrm x"])
+
     def test_a_line_that_moves_or_links_asks(self):
         z = self.z
         repo = self.make("repo/.git/HEAD"); self.make("bin/a"); self.make("x")
@@ -672,7 +687,9 @@ class RmZones(ZoneCase):
                            f"mv a b; bash -c 'rm {z}/x'", f"git worktree move {z}/repo {z}/bin && rm -rf {z}/bin",
                            f"rsync -a --remove-source-files {z}/repo/ {z}/bin/ && rm -rf {z}/bin",
                            f"python3 -c 'import shutil;shutil.move(\"{z}/repo\",\"{z}/bin\")' && rm -rf {z}/bin",
-                           f"perl -e 'rename \"a\",\"b\"'; rm {z}/x", f"m''v a b; rm {z}/x", f"m\\v a b; rm {z}/x"])
+                           f"perl -e 'rename \"a\",\"b\"'; rm {z}/x", f"m''v a b; rm {z}/x", f"gmv a b; rm {z}/x", f"gln -s a b; rm {z}/x", f"zmv a b; rm {z}/x",
+                           f"python3 -c 'import os;os.replace(\"a\",\"b\")'; rm {z}/x", f"python3 -c 'import os;os.renames(\"a\",\"b\")'; rm {z}/x",
+                           f"node -e 'fs.renameSync(\"a\",\"b\")'; rm {z}/x", f"m\\v a b; rm {z}/x"])
         self.check("allow", [f"rm -rf {z}/bin", f"rm {z}/x"])
 
     def test_the_time_to_look_is_shared_by_the_whole_command(self):
