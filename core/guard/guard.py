@@ -427,7 +427,7 @@ def secret_after_cd(command, policy, cwd=None):
 # every quote and backslash: deleting them flattens any depth of nested shells
 QUOTING = re.compile(r"""\$?["']|\\\n?""")
 # a `cd` in command position once the quotes are gone: the start of a part, or after -c, a keyword, a wrapper, VAR=x
-CD_COMMAND = re.compile(r"(?:^|[({]|\s-\w*c\s|\b(?:eval|if|while|until|then|do|else|time|builtin|command)\s|^\s*\w+=\S*\s)\s*cd(?:\s+([^\s;&|)]+)|\s*$)")
+CD_COMMAND = re.compile(r"(?:^|[({]|\s-[^\Wc]*c\w*\s|\b(?:eval|if|while|until|then|do|else|time|builtin|command)\s|^\s*\w+=\S*\s)\s*cd(?=\s+([^\s;&|)]+)|\s*$)")  # a lookahead: the target must not swallow the next cd's prefix
 # a quoted value with spaces is one word (LANG="a b" cd ~): blanked for the cd search. Without . / ~ it names no secret; no
 # `-` and a word end after the closing quote, so two unrelated quotes cannot swallow a `-c`
 QUOTED_VALUE = re.compile(r"""(?<=\w=)(\\*["'])[\w :,@%+=]*\1(?![^\s;&|)"'\\])""")
@@ -444,8 +444,7 @@ def unquoted_deny(command, policy, cwd=None):
     cur, near = None, set()  # near: folders a cd reached that hold a secret folder (~, /Users, /) or are inside one
     secret_dirs = [os.path.join(os.path.expanduser(d), "") for d in policy["deny_home_dirs"]]
     for part in re.split(r"&&|\|\||[;\n]", normalize(QUOTING.sub("", QUOTED_VALUE.sub("x", command)))):
-        m = CD_COMMAND.search(ASSIGNMENT.sub("", part))
-        if m:
+        for m in CD_COMMAND.finditer(ASSIGNMENT.sub("", part)):  # a part may hold several: (cd a) | bash -c 'cd b'
             cur = os.path.normpath(os.path.join(cur or cwd or os.getcwd(), os.path.expanduser(m.group(1) or "~")))
             here = os.path.join(cur, "")
             if any(d.startswith(here) or here.startswith(d) for d in secret_dirs):  # elsewhere no relative word is a secret

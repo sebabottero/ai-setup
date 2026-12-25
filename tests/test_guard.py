@@ -308,6 +308,17 @@ class QuotedSecrets(unittest.TestCase):
             with self.subTest(c):
                 self.assertEqual(decision(c, cwd=home), "deny")
 
+    def test_a_shell_flag_word_with_letters_after_the_c(self):
+        s = self.CFG
+        self.denies([f'bash -ce "cd ~ && cat {s}"', f'bash -cx "cd ~ && cat {s}"', f'zsh -ecl "cd ~ && cat {s}"',
+                     r"""bash -c "eval 'sh -ce \"cd ~ && cat .ssh/config\"'" """,
+                     """echo 'eval "' ; bash -ce "cd ~ && cat .ssh/config\""""])
+
+    def test_every_cd_of_a_part_is_followed(self):
+        s = self.CFG
+        self.denies([f"(cd /tmp) | bash -c 'cd ~ && cat {s}'", f"""echo "then cd x" | sh -c 'cd ~ && cat {s}'""",
+                     f"""echo "then cd" bash -c 'cd ~ && cat {s}'"""])  # the first target must not swallow the next -c
+
     def test_a_third_nested_shell(self):
         self.denies([r"""bash -c "eval 'sh -c \"cd ~ && cat .ssh/config\"'" """])
 
@@ -642,6 +653,14 @@ class KnownGaps(unittest.TestCase):
     @unittest.expectedFailure
     def test_quoted_secret_after_a_comment_that_ends_in_a_backslash(self):
         self.assertEqual(decision('# x \\\ncd ~ && cat .s""sh/config'), "deny")
+
+    @unittest.expectedFailure
+    def test_quoted_secret_after_a_textual_cd_between_two_relative_ones(self):
+        self.assertEqual(decision('cd ~/Dev && echo "then cd /tmp" && cd .. && cat .s""sh/config'), "deny")
+
+    @unittest.expectedFailure
+    def test_secret_after_cd_with_a_dot_segment(self):
+        self.assertEqual(decision("cd ~ && cat ./.ssh/config"), "deny")
 
     def rm_after(self, before):
         repo = os.path.realpath(tempfile.mkdtemp())
