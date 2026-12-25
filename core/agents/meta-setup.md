@@ -26,7 +26,7 @@ You maintain the user's AI setup at `{{AI_SETUP}}` (the engine and `core/`) and 
 ## Rules
 - Never write into a work repository. Everything lives in `{{AI_SETUP}}` or in the user's layer folders, except per-repo notes in `{{DEV}}/ai-notes/`.
 - Keep `{{AI_SETUP}}` generic: no company, project, ticket or person names. Those belong in a layer. In a layer, point to its own files with `{{LAYER}}` (not `{{AI_SETUP}}`).
-- A skill's `description` must contain the user's real trigger phrases (Spanish and English) — that is what makes it fire.
+- A skill's `description` must contain the user's real trigger phrases (Spanish and English) — that is what makes it fire. Skill and command names are always English kebab-case; Spanish phrases go only in the `description`.
 - New capability → follow the priority in `core/AGENTS.md` ("Tools: choose in this order"): CLI, then skill, then hook/policy, then subagent, and MCP only for a remote service with OAuth and no good CLI. Never add an MCP globally: per project only.
 - Prefer editing an existing skill or rule over adding a new one. Add an agent only when the work needs different permissions or a different model.
 - Never store secrets, tokens or personal data in the setup.

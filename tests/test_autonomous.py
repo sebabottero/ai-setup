@@ -1036,13 +1036,18 @@ class MarkerExtras(Env):
 
 
 class DecisionsInstruction(unittest.TestCase):
-    def test_how_to_work_tells_the_agent_to_log_decisions(self):
-        with open(os.path.join(ROOT, "core", "AGENTS.md")) as f:
-            text = f.read()
-        section = text.split("## How to work", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("decisions/<session_id>.md", section)
-        self.assertIn("what · why · how to undo", section)
-        self.assertIn("autopilot:", section)
+    """The rule has one home: the text the hook injects while the mode is on. core/AGENTS.md does not repeat it."""
+
+    def test_the_hook_text_carries_the_whole_rule(self):
+        text = autonomous_mode.mode_on("/dev/logs/decisions/s1.md")
+        for needle in ("/dev/logs/decisions/s1.md", "what · why · how to undo", "overrides the Limits", "do not stop to ask at the gates",
+                       "scope, design, conflict resolution, deferring a review finding", "still denies secrets, force pushes, pushes to main",
+                       "without a PASS review report and green CI", "`autopilot: off` turns the mode off"):
+            self.assertIn(needle, text)
+
+    def test_the_rules_file_does_not_repeat_it(self):
+        with open(os.path.join(ROOT, "core", "AGENTS.md"), encoding="utf-8") as f:
+            self.assertNotIn("autopilot", f.read())
 
 
 class Installed(unittest.TestCase):

@@ -326,7 +326,7 @@ Eight layers of a harness, with an honest status. `done` means the evidence path
 
 | Layer | Status | Evidence | What is missing |
 |---|---|---|---|
-| Instructions | done | [`core/AGENTS.md`](../core/AGENTS.md) | One set of rules and skills, installed into Claude Code, OpenCode and Codex (Codex: instructions and skills only). |
+| Instructions | done | [`core/AGENTS.md`](../core/AGENTS.md) | One set of rules and skills, installed into Claude Code, OpenCode and Codex (Codex: instructions and skills only). A test caps its length: 1,250 words. |
 | Permissions / guard | done | [`core/guard/guard.py`](../core/guard/guard.py) | `allow` / `ask` / `deny` from one `policy.json`; OS sandbox on Claude. OpenCode sandbox is opt-in and its srt settings are unverified. Protected paths: they ask in the live checkout only; a worktree copy is edited without a question ([DESIGN](DESIGN.md), entry 6). |
 | Workflow / agents | done | [`core/skills/ticket-flow/SKILL.md`](../core/skills/ticket-flow/SKILL.md) | Ticket to merge, one writer per ticket, two human gates. |
 | Review | done | [`core/agents/sub-review.md`](../core/agents/sub-review.md) | Independent reviewer, findings table, round cap, history in `reviews.log`; optional second reviewer from another provider. |
