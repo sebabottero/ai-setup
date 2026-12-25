@@ -390,24 +390,25 @@ def glob_hits_secret_file(name, policy):
 
 
 def secret(command, policy):
-    """('deny', word) for a secret named outright, ('ask', word) for a glob that could expand to one."""
+    """('deny', word) for a secret named outright, ('ask', word) for a glob that could expand to one; a deny wins."""
+    ask = None
     for word in tokens(command):
         name = os.path.basename(word)
         if any(fnmatch.fnmatchcase(name, f) for f in policy["deny_files"]):
             return "deny", word
         if any(word == d or word.startswith(d + "/") for d in policy["deny_home_dirs"]):
             return "deny", word
-        if GLOB.search(word) and not re.fullmatch(r"\*\.\w+", name):  # *.json alone is too common to ask
+        if not ask and GLOB.search(word) and not re.fullmatch(r"\*\.\w+", name):  # *.json alone is too common to ask
             if (glob_hits_secret_file(name, policy) or word.startswith("~") and
                     any(fnmatch.fnmatchcase(d, "/".join(word.split("/")[:d.count("/") + 1]))
                         for d in policy["deny_home_dirs"])):
-                return "ask", word
-    return None
+                ask = "ask", word
+    return ask
 
 
 def secret_after_cd(command, policy, cwd=None):
     """cd somewhere, then a relative name: judge the name from the folder the shell would be in (cd ~ && cat .ssh/x)."""
-    cur = None
+    cur = ask = None
     for part in re.split(r"&&|\|\||[;\n]", command):
         words = words_of(part)
         if words[:1] == ["cd"]:
@@ -417,8 +418,43 @@ def secret_after_cd(command, policy, cwd=None):
         for word in tokens(part) if cur else ():
             if not word.startswith(("/", "~", "-", "$")):
                 hit = secret(os.path.join(cur, word), policy)
-                if hit:
+                if hit and hit[0] == "deny":
                     return hit
+                ask = ask or hit
+    return ask
+
+
+# every quote and backslash: deleting them flattens any depth of nested shells
+QUOTING = re.compile(r"""\$?["']|\\\n?""")
+# a `cd` in command position once the quotes are gone: the start of a part, or after -c, a keyword, a wrapper, VAR=x
+CD_COMMAND = re.compile(r"(?:^|[({]|\s-[^\Wc]*c\w*\s|\b(?:eval|if|while|until|then|do|else|time|builtin|command)\s|^\s*\w+=\S*\s)\s*cd(?=\s+([^\s;&|)]+)|\s*$)")  # a lookahead: the target must not swallow the next cd's prefix
+# a quoted value with spaces is one word (LANG="a b" cd ~): blanked for the cd search. Without . / ~ it names no secret; no
+# `-` and a word end after the closing quote, so two unrelated quotes cannot swallow a `-c`
+QUOTED_VALUE = re.compile(r"""(?<=\w=)(\\*["'])[\w :,@%+=]*\1(?![^\s;&|)"'\\])""")
+ASSIGNMENT = re.compile(r"(?<![^\s({])\w+=[^\s({`]*\s+")  # A=1 B=2 cd ~: the cd is still in command position
+
+
+def unquoted_deny(command, policy, cwd=None):
+    """The word that names a secret once quotes and backslashes are deleted, else None. It only denies: text that merely
+    looks like a glob or a cd never earns an ask here."""
+    plain = normalize(QUOTING.sub("", command))
+    hit = secret(plain, policy)
+    if hit and hit[0] == "deny":
+        return hit[1]
+    cur, near = None, set()  # near: folders a cd reached that hold a secret folder (~, /Users, /) or are inside one
+    secret_dirs = [os.path.join(os.path.expanduser(d), "") for d in policy["deny_home_dirs"]]
+    for part in re.split(r"&&|\|\||[;\n]", normalize(QUOTING.sub("", QUOTED_VALUE.sub("x", command)))):
+        for m in CD_COMMAND.finditer(ASSIGNMENT.sub("", part)):  # a part may hold several: (cd a) | bash -c 'cd b'
+            cur = os.path.normpath(os.path.join(cur or cwd or os.getcwd(), os.path.expanduser(m.group(1) or "~")))
+            here = os.path.join(cur, "")
+            if any(d.startswith(here) or here.startswith(d) for d in secret_dirs):  # elsewhere no relative word is a secret
+                near.add(cur)  # never forgotten: a later `cd` may be only text
+        for word in tokens(part) if near else ():  # the words around the cd too
+            if not word.startswith(("/", "~", "-", "$")):
+                for folder in near:
+                    hit = secret(os.path.join(folder, word), policy)
+                    if hit and hit[0] == "deny":
+                        return hit[1]
     return None
 
 
@@ -1594,7 +1630,14 @@ def bash(command, policy, cwd=None, depth=0, line=None, until=None):
     """(decision, reason, rule): rule names what decided (a policy pattern or a check), never the command. `line` (the
     outermost command, with and without its quotes) and `until` (when rm stops looking) are passed on to the inner strings."""
     global SECRETS_CHECKED, DENIED
-    hit = secret(command, policy) or secret_after_cd(command, policy, cwd)
+    hit = secret(command, policy)
+    if not (hit and hit[0] == "deny"):
+        after = secret_after_cd(command, policy, cwd)
+        if after and (after[0] == "deny" or not hit):  # a deny after a cd wins over an ask
+            hit = after
+    if not depth and not (hit and hit[0] == "deny"):  # the whole text holds every inner string, so once is enough
+        word = unquoted_deny(command, policy, cwd)
+        hit = ("deny", word) if word else hit
     denied = lambda word: ("deny", f"'{word}' is a secret (policy: deny_files / deny_home_dirs)", "secret")
     if hit and hit[0] == "deny":
         DENIED = denied(hit[1])
