@@ -24,7 +24,7 @@ Six choices that shape ai-setup, and what each one costs.
 **Decision:** `core/` is generic and always installed. Your language, tone and company tools go in extra layers, which can live in a private repo (`--layers-dir`). A layer can add rules and never remove one.
 
 - **Why:** the public repo stays free of anything personal, and nobody can weaken `core/` by installing a layer.
-- **Cost:** you cannot loosen a core rule from a layer. The one exception is `allow_*` in a layer's `policy.json`, and editing it asks for OK.
+- **Cost:** a layer cannot remove a core rule. A few keys (`push_allow`, `rm_zones`, `allow_*`) do add exceptions, and editing a `policy.json` asks for OK.
 
 ## 5. Merge, back up, check before writing
 **Decision:** the installer merges into `settings.json` and `opencode.json` instead of replacing them. It copies whatever it replaces to `~/.ai-setup-backups/<date>/`. It checks the composed policy (nothing both allowed and asked) before touching anything.

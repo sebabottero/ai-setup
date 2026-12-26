@@ -113,15 +113,16 @@ footer{margin-top:52px;padding-block:20px 40px;border-top:1px solid var(--line);
   <h2><span data-l="es">Instalar</span><span data-l="en">Install</span></h2>
   <div class="code"><pre data-l="es">cd ~/Dev/ai-setup
 <span class="cm"># muestra qué cambia</span>
-./install.sh --dry-run
+./install.sh --dry-run</pre><pre data-l="en">cd ~/Dev/ai-setup
+<span class="cm"># shows what changes</span>
+./install.sh --dry-run</pre><button class="copy" type="button">Copiar</button></div>
+  <div class="code"><pre data-l="es">cd ~/Dev/ai-setup
 <span class="cm"># tests + instala; luego abre una sesión nueva</span>
 ./install.sh</pre><pre data-l="en">cd ~/Dev/ai-setup
-<span class="cm"># shows what changes</span>
-./install.sh --dry-run
 <span class="cm"># tests + install; then open a new session</span>
 ./install.sh</pre><button class="copy" type="button">Copiar</button></div>
-  <p data-l="es">Mac nueva: <code>git clone https://github.com/sebabottero/ai-setup.git ~/Dev/ai-setup</code> y <code>./bootstrap.py</code>. Comparar sin tocar: <code>./bootstrap.py --check</code>. Copia de tus archivos fuera de repos: <code>./backup.sh --full DEST</code>.</p>
-  <p data-l="en">New Mac: <code>git clone https://github.com/sebabottero/ai-setup.git ~/Dev/ai-setup</code> and <code>./bootstrap.py</code>. Compare without touching: <code>./bootstrap.py --check</code>. Copy your files that are in no repo: <code>./backup.sh --full DEST</code>.</p>
+  <p data-l="es">Mac nueva: instala Homebrew; <code>git clone https://github.com/sebabottero/ai-setup.git ~/Dev/ai-setup</code>, <code>cd ~/Dev/ai-setup</code> y <code>./bootstrap.py</code>. Comparar sin tocar: <code>./bootstrap.py --check</code>. Copia de tus archivos fuera de repos: <code>./backup.sh --full DEST</code>.</p>
+  <p data-l="en">New Mac: install Homebrew; <code>git clone https://github.com/sebabottero/ai-setup.git ~/Dev/ai-setup</code>, <code>cd ~/Dev/ai-setup</code> and <code>./bootstrap.py</code>. Compare without touching: <code>./bootstrap.py --check</code>. Copy your files that are in no repo: <code>./backup.sh --full DEST</code>.</p>
 </section>
 
 <section class="blk" id="skills">
@@ -139,7 +140,7 @@ footer{margin-top:52px;padding-block:20px 40px;border-top:1px solid var(--line);
       <tr><td><code>session-handoff</code></td><td><span data-l="es">"prompt para la otra sesión"</span><span data-l="en">"write the prompt for the other session"</span></td><td><span data-l="es">Archivo de traspaso en <code>$DEV/handoffs</code></span><span data-l="en">Handoff file in <code>$DEV/handoffs</code></span></td></tr>
       <tr><td><code>coach</code></td><td>"/coach"</td><td><span data-l="es">Modelo, esfuerzo y prompt mejorado, en tu idioma</span><span data-l="en">Model, effort and a better prompt, in your language</span></td></tr>
       <tr><td><code>repo-guardrails</code></td><td>"set up AGENTS.md"</td><td><span data-l="es">AGENTS.md, tests de arquitectura y CI mínima (preguntas: máx. 5)</span><span data-l="en">AGENTS.md, architecture tests and minimal CI (questions: max 5)</span></td></tr>
-      <tr><td><code>ai-audit</code></td><td>"audit this repo"</td><td><span data-l="es">Puntúa 8 prácticas, solo lectura; marca <code>_scratch</code> viejo como en <code>setup-commit</code></span><span data-l="en">Scores 8 practices, read-only; flags old <code>_scratch</code> as in <code>setup-commit</code></span></td></tr>
+      <tr><td><code>ai-audit</code></td><td>"audit this repo"</td><td><span data-l="es">Puntúa 8 prácticas, solo lectura; marca <code>_scratch</code> de más de 14 días; los clones se revisan como en <code>setup-commit</code></span><span data-l="en">Scores 8 practices, read-only; flags <code>_scratch</code> older than 14 days; clones are checked as in <code>setup-commit</code></span></td></tr>
       <tr><td><code>visual-guides</code></td><td>"cheatsheet", "guide"</td><td><span data-l="es">Guías cortas y HTML; sus disparadores no incluyen diseño ni mockups</span><span data-l="en">Short guides and HTML pages. Design and mockup words are not among its triggers</span></td></tr>
       <tr><td><code>convert-to-markdown</code></td><td><span data-l="es">"pasalo a markdown"</span><span data-l="en">"convert this to markdown"</span></td><td><span data-l="es">Convierte PDF/docx antes de leerlo: menos tokens</span><span data-l="en">Converts PDF/docx before reading: fewer tokens</span></td></tr>
       <tr><td><code>tune-setup</code></td><td>"tune-setup"</td><td><span data-l="es">Reajusta <code>coach</code> y avisos con tus datos (solo Claude; pide OK)</span><span data-l="en">Re-tunes <code>coach</code> and notices from your data (Claude only; asks first)</span></td></tr>
@@ -163,28 +164,28 @@ footer{margin-top:52px;padding-block:20px 40px;border-top:1px solid var(--line);
       <ul><li><code>.env.local</code></li><li><code>~/.ssh</code></li><li><code>~/.aws</code></li></ul>
       <p data-l="es">También por la shell.</p><p data-l="en">Also through the shell.</p></div>
   </div>
-  <p data-l="es">Una capa puede aflojar un caso concreto: <code>push_allow</code> (push de ciertas ramas sin preguntar) y <code>rm_zones</code>. <b>Modo autónomo</b> (solo Claude): empieza el mensaje con <code>autopilot:</code>; <code>autopilot: off</code> lo apaga.</p>
-  <p data-l="en">A layer can loosen a specific case: <code>push_allow</code> (push some branches without asking) and <code>rm_zones</code>. <b>Autonomous mode</b> (Claude only): start the message with <code>autopilot:</code>; <code>autopilot: off</code> ends it.</p>
+  <p data-l="es">Una capa puede aflojar un caso concreto: <code>push_allow</code> (push de ciertas ramas sin preguntar) y <code>rm_zones</code>. <b>Modo autónomo</b> (solo Claude): empieza el mensaje con <code>autopilot:</code> y el guard aprueba sus propias preguntas (también <code>rm -rf</code> y <code>reset --hard</code>); <code>autopilot: off</code> lo apaga.</p>
+  <p data-l="en">A layer can loosen a specific case: <code>push_allow</code> (push some branches without asking) and <code>rm_zones</code>. <b>Autonomous mode</b> (Claude only): start the message with <code>autopilot:</code> and the guard approves its own asks (<code>rm -rf</code> and <code>reset --hard</code> too); <code>autopilot: off</code> ends it.</p>
   <p data-l="es"><b>El guard es un cinturón, no un muro.</b> El muro es el sandbox del sistema: Claude lo trae; OpenCode es opcional (<code class="nw">--opencode-sandbox</code>); Codex solo recibe instrucciones.</p>
   <p data-l="en"><b>The guard is a seatbelt, not a wall.</b> The wall is the OS sandbox: Claude has it; OpenCode opts in (<code class="nw">--opencode-sandbox</code>); Codex only gets instructions.</p>
 </section>
 
 <section class="blk" id="merge">
   <h3><span data-l="es">Merge a la rama principal</span><span data-l="en">Merge into the default branch</span></h3>
-  <p data-l="es"><code>git merge</code> y <code>gh pr merge</code> hacia main se bloquean sin un reporte de review de ese commit. Pídelo: "review this branch" (<code>sub-review</code>). <code>git pull</code> de main se permite como antes.</p>
-  <p data-l="en"><code>git merge</code> and <code>gh pr merge</code> into main are denied without a review report for that commit. Ask for it: "review this branch" (<code>sub-review</code>). <code>git pull</code> of main is allowed as before.</p>
+  <p data-l="es"><code>git merge</code> y <code>gh pr merge</code> hacia main se bloquean sin un reporte de review de ese commit. Pídelo: "review this branch" (<code>sub-review</code>). Traer otra rama con <code>git pull</code> estando en main también se bloquea; el <code>git pull</code> de main se permite como antes.</p>
+  <p data-l="en"><code>git merge</code> and <code>gh pr merge</code> into main are denied without a review report for that commit. Ask for it: "review this branch" (<code>sub-review</code>). Pulling another branch while on main is denied too; <code>git pull</code> of main is allowed as before.</p>
 </section>
 
 <section class="blk" id="cycle">
   <h2><span data-l="es">El ciclo</span><span data-l="en">The cycle</span></h2>
-  <p data-l="es">Ticket entero: abre su worktree y di "work ticket PROJ-123" (o <code>claude --agent flow-ticket</code>). Se detiene solo en Gate 1 (plan) y Gate 2 (entrega).</p>
-  <p data-l="en">A whole ticket: open its worktree and say "work ticket PROJ-123" (or <code>claude --agent flow-ticket</code>). It stops only at Gate 1 (plan) and Gate 2 (handover).</p>
+  <p data-l="es">Ticket entero: abre su worktree y di "work ticket PROJ-123" (o <code>claude --agent flow-ticket</code>). Se detiene en Gate 1 (plan) y Gate 2 (entrega), y antes si cambia el alcance o falta algo.</p>
+  <p data-l="en">A whole ticket: open its worktree and say "work ticket PROJ-123" (or <code>claude --agent flow-ticket</code>). It stops at Gate 1 (plan) and Gate 2 (handover), and earlier if the scope changes or something is missing.</p>
   <div class="tbl"><table>
     <thead><tr><th>#</th><th><span data-l="es">Paso</span><span data-l="en">Step</span></th><th><span data-l="es">Quién</span><span data-l="en">Who</span></th></tr></thead>
     <tbody>
       <tr><td>1</td><td><span data-l="es">Decidir</span><span data-l="en">Decide</span></td><td><span data-l="es"><code>grillme</code> → <code>criteria.md</code></span><span data-l="en"><code>grillme</code> → <code>criteria.md</code></span></td></tr>
       <tr><td>2</td><td><span data-l="es">Guardrails</span><span data-l="en">Guardrails</span></td><td><span data-l="es"><code>repo-guardrails</code>: reglas y CI del repo</span><span data-l="en"><code>repo-guardrails</code>: the repo's rules and CI</span></td></tr>
-      <tr><td>3</td><td><span data-l="es">Construir</span><span data-l="en">Build</span></td><td><span data-l="es"><code>ticket-flow</code>: solo <code>sub-builder</code> escribe; <code>sub-tester</code> en riesgo alto</span><span data-l="en"><code>ticket-flow</code>: only <code>sub-builder</code> writes; <code>sub-tester</code> on high risk</span></td></tr>
+      <tr><td>3</td><td><span data-l="es">Construir</span><span data-l="en">Build</span></td><td><span data-l="es"><code>ticket-flow</code>: <code>sub-builder</code> escribe el código; <code>sub-tester</code> en riesgo alto</span><span data-l="en"><code>ticket-flow</code>: <code>sub-builder</code> writes the code; <code>sub-tester</code> on high risk</span></td></tr>
       <tr><td>4</td><td><span data-l="es">Revisión independiente</span><span data-l="en">Independent review</span></td><td><span data-l="es"><code>sub-review</code> ‖ <code>leaf-verify</code> (checks)</span><span data-l="en"><code>sub-review</code> ‖ <code>leaf-verify</code> (checks)</span></td></tr>
       <tr><td>5</td><td><span data-l="es">Puerta humana</span><span data-l="en">Human gate</span></td><td><span data-l="es">Gate 2: tú decides PR y merge</span><span data-l="en">Gate 2: you decide PR and merge</span></td></tr>
       <tr><td>6</td><td><span data-l="es">Aprender</span><span data-l="en">Learn</span></td><td><span data-l="es"><code>meta-setup</code> ("guarda esto") · <code>ai-audit</code></span><span data-l="en"><code>meta-setup</code> ("save this") · <code>ai-audit</code></span></td></tr>
@@ -194,8 +195,8 @@ footer{margin-top:52px;padding-block:20px 40px;border-top:1px solid var(--line);
 
 <section class="blk" id="donde">
   <h2><span data-l="es">Cambiar algo</span><span data-l="en">Change something</span></h2>
-  <p data-l="es"><code>core/</code> es genérico. Lo tuyo va en una capa (carpeta propia, puede ser otro repo). Las capas solo suman. Después: <code>./install.sh</code> y sesión nueva.</p>
-  <p data-l="en"><code>core/</code> is generic. Yours goes in a layer (your own folder, can be another repo). Layers only add. Then: <code>./install.sh</code> and a new session.</p>
+  <p data-l="es"><code>core/</code> es genérico. Lo tuyo va en una capa (carpeta propia, puede ser otro repo). Una capa no quita reglas de <code>core/</code>; algunas claves (<code>push_allow</code>, <code>rm_zones</code>, <code>allow_*</code>) sí añaden excepciones. Después: <code>./install.sh</code> y sesión nueva; una capa <b>nueva</b> se instala solo con <code>./install.sh --with &lt;capa&gt;</code>.</p>
+  <p data-l="en"><code>core/</code> is generic. Yours goes in a layer (your own folder, can be another repo). A layer removes no <code>core/</code> rule; some keys (<code>push_allow</code>, <code>rm_zones</code>, <code>allow_*</code>) do add exceptions. Then: <code>./install.sh</code> and a new session; a <b>new</b> layer is installed only with <code>./install.sh --with &lt;layer&gt;</code>.</p>
   <div class="tbl"><table>
     <thead><tr><th><span data-l="es">Quiero</span><span data-l="en">I want</span></th><th><span data-l="es">Dónde o comando</span><span data-l="en">Where or command</span></th></tr></thead>
     <tbody>

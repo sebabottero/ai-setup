@@ -176,11 +176,11 @@ earlier that no layer produces any more. Rules you added by hand stay.
 | Agent | Role | Writes |
 |---|---|---|
 | `flow-ticket` | Orchestrates a whole ticket with the `ticket-flow` skill. Main session | only plans in `$DEV/handoffs` |
-| `sub-review` | Skeptical review against requirements | ❌ |
+| `sub-review` | Skeptical review against requirements | only its review report |
 | `sub-builder` | The one writer: implements the approved plan and the docs in the worktree | the allowlist only |
 | `sub-tester` | Tests: a failing regression test (bug) or feature cases | tests only |
 | `leaf-verify` | Runs format, build and tests, and gives a receipt | ❌ |
-| `meta-setup` | Maintains this folder: new skills, rules, reinstall | this repo only |
+| `meta-setup` | Maintains this folder: new skills, rules, reinstall | this repo and your layer folders |
 
 The code is written by **one** `sub-builder` per ticket, in its own worktree, while `flow-ticket` plans and decides. The others read, review or validate.
 In OpenCode the config enforces the "Writes" limit; in Claude Code the prompt does (Claude cannot limit paths per subagent).
@@ -295,7 +295,7 @@ The rules are plain JSON in [`core/policy.json`](../core/policy.json) (shortened
   "deny_home_dirs": ["~/.ssh", "~/.aws"]
 }
 ```
-A layer can add rules, never weaken `core/`.
+A layer never removes a `core/` rule; a few keys (`push_allow`, `rm_zones`, `allow_*`) add exceptions, and editing a `policy.json` asks for your OK.
 
 
 ## Merge gate
@@ -367,7 +367,6 @@ The guard is one piece. Around it, the whole loop of working with an AI agent, f
 | 5 | **Human gate** | `ticket-flow` Gate 2 plus the guard's `ask` on push, PR and merge: you decide |
 | 6 | **Learn** | `meta-setup` turns a repeated mistake into a rule; `ai-audit` is the periodic check |
 
-Details per step in the [cheatsheet](https://sebabottero.github.io/ai-setup/cheatsheet.html#cycle).
 
 ## Measure it
 A dated snapshot (2026-11-23) of real numbers from the author's machine. Each figure has the command that produced it; run it on your own logs.
