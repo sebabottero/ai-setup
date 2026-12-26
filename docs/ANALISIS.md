@@ -29,18 +29,18 @@
 ## ⚪ Optional, later
 - A tool to cut long command output.
 - A second model family as reviewer (OpenCode with another provider + the `sub-review` agent).
-- `srt` as an OS-level wall for OpenCode; `ask_mcp_tools` translated for OpenCode.
+- Verify the opt-in `srt` wall for OpenCode against a real `srt`; `ask_mcp_tools` translated for OpenCode.
 
 ## 🧱 Design decisions
 | Decision | Why |
 |---|---|
 | Shared `core/guard/guard.py`: hook in Claude, plugin in OpenCode, tests (with known gaps) | One logic for both tools; OpenCode only had globs. Includes git's global options (`--no-pager`, `-c`, `--git-dir`) |
 | Claude's native sandbox from `policy.json` + `auto` mode | A regex is never complete: the wall has to be the operating system |
-| `protected_paths`: editing policy, guard, hooks, plugins, installer or tests asks for OK | An agent that edits its own rules has loose limits |
+| `protected_paths`: editing policy, guard, hooks, plugins or installer asks for OK | An agent that edits its own rules has loose limits |
 | `AGENTS.md` kept short; `sub-review` audits tests and minimal diff | Fewer always-loaded instructions = better compliance; avoid duplicate paths and tailor-made tests |
 | `ticket-flow` with a single writer | Parallel writers clash; fewer parts that can fail |
 | `adapters/<tool>/` accepts its own skills, agents, hooks and plugins | Tune each tool without breaking the common contract |
-| Layers only add, never remove a rule | A private layer can tighten the policy but never loosen the shared one |
+| Layers only add, never remove a rule | A layer cannot remove a shared rule; exceptions (`push_allow`, `rm_zones`, `allow_*`) need an OK to edit |
 | `core` always comes from this repo; `--layers-dir` cannot shadow it | An external folder cannot replace the rules that guard everything else |
 | A layer outside the repo is protected like one inside | Its `policy.json` can add `allow` rules: editing it asks for OK |
 | The installer checks the composed policy before writing | The tests of this repo cannot see your private layers |
@@ -77,18 +77,18 @@
 ## ⚪ Opcional, más adelante
 - Una herramienta que recorte la salida larga de los comandos.
 - Una segunda familia de modelos como revisora (OpenCode con otro proveedor + el agente `sub-review`).
-- `srt` como muro a nivel de sistema operativo para OpenCode; `ask_mcp_tools` traducido para OpenCode.
+- Verificar el muro opcional `srt` de OpenCode contra un `srt` real; `ask_mcp_tools` traducido para OpenCode.
 
 ## 🧱 Decisiones de diseño
 | Decisión | Por qué |
 |---|---|
 | `core/guard/guard.py` compartido: hook en Claude, plugin en OpenCode, tests (con huecos conocidos) | Una sola lógica para ambas herramientas; OpenCode solo tenía globs. Incluye las opciones globales de git (`--no-pager`, `-c`, `--git-dir`) |
 | Sandbox nativo de Claude desde `policy.json` + modo `auto` | Una regex nunca es completa: el muro tiene que ser el sistema operativo |
-| `protected_paths`: editar policy, guard, hooks, plugins, instalador o tests pide OK | Un agente que edita sus propias reglas tiene límites flojos |
+| `protected_paths`: editar policy, guard, hooks, plugins o instalador pide OK | Un agente que edita sus propias reglas tiene límites flojos |
 | `AGENTS.md` corto; `sub-review` audita tests y diff mínimo | Menos instrucciones siempre cargadas = mejor cumplimiento; evita caminos duplicados y tests a medida |
 | `ticket-flow` con un solo escritor | Los escritores en paralelo chocan; menos piezas que pueden fallar |
 | `adapters/<herramienta>/` acepta sus propias skills, agentes, hooks y plugins | Ajusta cada herramienta sin romper el contrato común |
-| Las capas solo suman, nunca quitan una regla | Una capa privada puede endurecer la policy pero nunca aflojar la compartida |
+| Las capas solo suman, nunca quitan una regla | Una capa no puede quitar una regla compartida; las excepciones (`push_allow`, `rm_zones`, `allow_*`) piden OK para editarse |
 | `core` siempre sale de este repo; `--layers-dir` no puede taparlo | Una carpeta externa no puede sustituir las reglas que protegen todo lo demás |
 | Una capa fuera del repo se protege igual que una de dentro | Su `policy.json` puede añadir reglas `allow`: editarla pide OK |
 | El instalador revisa la política compuesta antes de escribir | Los tests de este repo no ven tus capas privadas |

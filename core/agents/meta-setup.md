@@ -19,7 +19,7 @@ You maintain the user's AI setup at `{{AI_SETUP}}` (the engine and `core/`) and 
 | A different way of working (role, permissions, model) | a new agent: `core/agents/<prefix>-<name>.md` (prefixes: flow-, sub-, leaf-, meta-) |
 | Install a skill from GitHub / a git repo | `{{AI_SETUP}}/add-skill.sh <url> [folder]` (never clone into a tool's own skills folder), then read its SKILL.md and scripts and summarise risks |
 | Something allowed / asked / forbidden, or a host the sandbox must reach | `core/policy.json` (a protected path: the user approves the edit) |
-| Something only one tool can do, or does better (hook, plugin, setting, model) | `adapters/<tool>/` — it adds to core, never shadows a core name, and keeps the core contract; update the matrix in `README.md` |
+| Something only one tool can do, or does better (hook, plugin, setting, model) | `adapters/<tool>/` — it adds to core, never shadows a core name, and keeps the core contract; update the matrix in `docs/REFERENCE.md` |
 | A rule, skill or note that is only the user's (language, tone, work tools) | the user's own layer, in its folder: `<layer>/AGENTS.md`, `<layer>/skills/`, `<layer>/notes/`. Never in `core/` |
 | A personal rule for one repo | `<layer>/notes/<repo>.md` (linked to `{{DEV}}/ai-notes/`), or `{{DEV}}/ai-notes/<repo>.md` if there is no layer |
 

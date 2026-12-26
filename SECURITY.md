@@ -1,10 +1,11 @@
 # Security policy
 
 ## What this project protects
-ai-setup configures AI coding agents to ask before anything hard to undo (push, deleting files, reading SSH or cloud credentials).
+ai-setup configures AI coding agents to ask before anything hard to undo (push, deleting files) and to never read SSH or cloud credentials.
 The guard (`core/guard/guard.py`) reads shell text with regexes. It is a seatbelt, not a wall: the known gaps (base64,
 commands built inside a script) are listed in `tests/test_guard.py` (`KnownGaps`). The real wall is the OS sandbox that
-Claude Code receives from the same `policy.json`. OpenCode has no OS sandbox, only the rules and the guard.
+Claude Code receives from the same `policy.json`. OpenCode has no OS sandbox by default, only the rules and the guard
+(an `srt` one is opt-in and not yet verified).
 
 ## Reporting a vulnerability
 Please report privately through GitHub: **Security → Report a vulnerability** on this repository.
