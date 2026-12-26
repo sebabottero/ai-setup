@@ -65,12 +65,6 @@ Missing: which environment fails? (default: local)
   review, tests and checks run read-only in parallel. Nobody grades their own work.
 - **Layers, not forks.** Generic rules live in `core/`; your language, tone and company tools go in private layers loaded with `--layers-dir`.
 
-One folder that configures your AI coding agents (Claude Code, OpenCode, Codex) the same way on every machine:
-instructions, skills, agents and a permission policy that asks before anything hard to undo.
-
-It is an **engine plus a generic `core/` layer**. Your own rules (language, tone, work tools, per-repo notes) go in
-extra **layers**, which can live in a separate private repo and are loaded with `--layers-dir`.
-
 ## What changes compared with a stock Claude Code / OpenCode
 
 Stock tools already have permission prompts, subagents and skills. This repo adds the parts you would otherwise build and maintain by hand:
@@ -82,7 +76,7 @@ Stock tools already have permission prompts, subagents and skills. This repo add
 | Several tools | Each one has its own config format | The same rules and skills installed into Claude Code, OpenCode and Codex |
 | Ticket work | You drive each step yourself | `flow-ticket` plans, one `sub-builder` writes in its own git worktree, review, tests and checks run read-only in parallel |
 | Token cost | You find out on the bill | `coach` picks model and effort before you start; a hook warns when the context passes 100k; `usage_report.py` audits your own sessions locally |
-| Repeated processes | Ad-hoc prompts | Skills: `ticket-flow`, `validate`, `setup-commit`, `session-handoff`, `repo-guardrails`, `grillme`, `coach`, `pr-review-ticket` |
+| Repeated processes | Ad-hoc prompts | Skills: `ticket-flow`, `validate`, `setup-commit`, `session-handoff`, `repo-guardrails`, `grillme`, `coach`, `pr-review-ticket`, `ai-audit`, `visual-guides`, `convert-to-markdown` |
 | New machine | Manual setup | `bootstrap.py` + `install.sh`: backup first, policy checked before writing, tests in CI |
 
 ## Install details
@@ -170,12 +164,12 @@ earlier that no layer produces any more. Rules you added by hand stay.
 |---|---|
 | `core/AGENTS.md` | Generic instructions: limits, way of working, tools |
 | `core/agents/` | `flow-ticket`, `sub-review`, `sub-builder`, `sub-tester`, `leaf-verify`, `meta-setup` |
-| `core/skills/` | `ticket-flow`, `pr-review-ticket`, `session-handoff`, `repo-guardrails`, `validate`, `setup-commit`, `grillme`, `coach`, `visual-guides` |
+| `core/skills/` | `ticket-flow`, `pr-review-ticket`, `session-handoff`, `repo-guardrails`, `validate`, `setup-commit`, `grillme`, `coach`, `visual-guides`, `ai-audit`, `convert-to-markdown`. `ticket-flow` and `sub-builder` also name `tdd` and `systematic-debugging`, which are not bundled (see [Recommended skills](RECOMMENDED-SKILLS.md)) |
 | `core/policy.json` | Permissions, single source |
 | `core/guard/` | Shared allow / ask / deny logic and the layer loader |
-| `adapters/` | Per-tool hooks, plugins and settings. Claude: guard hook, a context-size notice hook (info only, above 100k tokens), a `ask_outcome` hook (how a guard ask ended, in `actions.log`), a `marker_edit` hook (Edit / Write of the autopilot marker or the pending-ask folder), a generic `action_trace` hook (logs the commands that a layer's `policy.json` `trace` rule matches, `[{match: [globs], log: "{{DEV}}/logs/x.log", high_risk: {label: [globs]}}]`, globs run over the program and its non-flag words, so list the subcommands that change something, with the same line format, HIGH-RISK mark and dry-run mark; no rules, no-op; never blocks); `tune-setup` and a re-tune reminder and `usage_report.py` (local usage summary, guard log counts and the ask baseline: asks per day and per week from `guard.log`, approval rate from `actions.log` outcomes linked to the `asked` line by session + command and dated by the ask, `unknown` and unresolved asks reported apart; the `Guard:` line now follows the `days` window ("Guard (last N days)" / "Guard (all time)") and no longer says the answer is not recorded; the report notes when `actions.log` rotated to `.1` (not read); sends nothing) |
+| `adapters/` | Per-tool hooks, plugins and settings. Claude: guard hook, a context-size notice hook (info only, above 100k tokens), a `ask_outcome` hook (how a guard ask ended, in `actions.log`), a `marker_edit` hook (Edit / Write of the autopilot marker or the pending-ask folder), a generic `action_trace` hook (logs the commands that a layer's `policy.json` `trace` rule matches, `[{match: [globs], log: "{{DEV}}/logs/x.log", high_risk: {label: [globs]}}]`, globs run over the program and its non-flag words, so list the subcommands that change something, with the same line format, HIGH-RISK mark and dry-run mark; no rules, no-op; never blocks); the `autonomous_mode` and `autonomous_summary` hooks (see [Autonomous mode](#autonomous-mode)); `tune-setup` and a re-tune reminder and `usage_report.py` (local usage summary, guard log counts and the ask baseline: asks per day and per week from `guard.log`, approval rate from `actions.log` outcomes linked to the `asked` line by session + command and dated by the ask, `unknown` and unresolved asks reported apart; the `Guard:` line now follows the `days` window ("Guard (last N days)" / "Guard (all time)") and no longer says the answer is not recorded; the report notes when `actions.log` rotated to `.1` (not read); sends nothing) |
 | `tests/` | Guard, layers, bootstrap and a full install into a temporary home. Layers used in tests are in `tests/fixtures/layers` |
-| `docs/` | `cheatsheet.html` (visual summary, English and Spanish) and `ANALISIS.md` (what is met and what is missing) |
+| `docs/` | `cheatsheet.html` (one-page summary, English and Spanish), `REFERENCE.md` (this file), `DESIGN.md`, `RECOMMENDED-SKILLS.md` and `ANALISIS.md` (what is met and what is missing) |
 | `build/` | Generated by the installer. Do not edit |
 
 ## Agents
@@ -304,6 +298,17 @@ The rules are plain JSON in [`core/policy.json`](../core/policy.json) (shortened
 A layer can add rules, never weaken `core/`.
 
 
+## Merge gate
+Nothing reaches the default branch without a review by someone who did not write the code. The guard checks it when merging.
+
+| Command | What the guard does |
+|---|---|
+| `git merge <branch>`, `git pull <remote\|.> <branch>` while on the default branch, `gh pr merge` of a PR into it | **Denies** if `$DEV/reviews/<repo>/<branch>.md` does not exist, or reviewed another commit (`report is stale`). With a fresh report it asks as before, shows the verdict (a `FAIL` does not deny) and the action log names the report. |
+| `git merge main` on a feature branch, `--abort · --continue`, `git merge origin/main` | No gate: asks as before. |
+| `git pull`, `git pull origin main` on main, and pulls on a feature branch | No gate: allowed as before. |
+
+**How to fix it:** ask `sub-review` (or `/code-review`) to review the branch; it writes the report with the commit and tree it saw. Every round is kept: the newest stays at `<branch>.md` and earlier ones as `<branch>.r<N>.md`; `review_report.py log` appends a line to `$DEV/logs/reviews.log` (severities and triage). Findings are a fixed table: severity (`blocking | major | minor | nit`) · triage (`fix_now | defer | reject`) · reason; `review_report.py rounds --stage 3|4` counts the rounds and the open blocking/major findings. A report counts when its commit is the branch head or its tree is that head's tree (reviewed before committing). **Escape hatch:** `AI_SETUP_NO_REVIEW=1 git merge x` turns the deny into an ask (🔴 high risk, "WITHOUT a review report") and is logged. Writing into `$DEV/reviews/` from Bash also asks (🔴). **Known gaps:** `!` commands you type yourself, forging the report with the Write tool, and other options with values after a wrapper (`sudo -h host git merge`; `-u -g -U -C` are understood), `GIT_DIR` set via `export`/`env`, writes into `reviews/` it misses (`mv` of a report out, `cp -r` without a trailing slash, `dd of=`, relative paths), and other ways to land on main (`/usr/bin/git merge`, `git fetch . x:main`, `git branch -f main x`, `cherry-pick`, `git push origin x:main`), and the local remote-tracking ref may be older than what `git pull origin x` fetches (the guard judges the one it sees). A bare `git pull` on the default branch when `branch.<default>.merge` points to another branch merges it without the gate (needs a prior config change). The Write of `sub-review` is limited to `$DEV/reviews/` by instruction only (Claude agents cannot be path-restricted), and a relative write into `reviews/` after a `cd` is not seen.
+
 ## Autonomous mode
 Claude Code only, opt-in per session. Type `autopilot:` as the **first word** of your own message (`autopilot: off` turns it off; exact and case-sensitive). The slash form `/autonomo` is not a command in Claude Code, so it does not work. A `UserPromptSubmit` hook (`autonomous_mode.py`) writes `~/.ai-setup/sessions/<session_id>/autonomous` (`AI_SETUP_SESSIONS_DIR` overrides the folder; a marker older than 24 h counts as off). A hand-back from a subagent (`<agent-message ...>`), a pasted log or a quoted command does not start with `autopilot:`, so it never enables the mode. Subagent calls carry the parent `session_id`, so they run under the same marker.
 
@@ -337,7 +342,7 @@ Eight layers of a harness, with an honest status. `done` means the evidence path
 | Instructions | done | [`core/AGENTS.md`](../core/AGENTS.md) | One set of rules and skills, installed into Claude Code, OpenCode and Codex (Codex: instructions and skills only). A test caps its length: 1,250 words. |
 | Permissions / guard | done | [`core/guard/guard.py`](../core/guard/guard.py) | `allow` / `ask` / `deny` from one `policy.json`; OS sandbox on Claude. OpenCode sandbox is opt-in and its srt settings are unverified. Protected paths: they ask in the live checkout only; a worktree copy is edited without a question ([DESIGN](DESIGN.md), entry 6). |
 | Workflow / agents | done | [`core/skills/ticket-flow/SKILL.md`](../core/skills/ticket-flow/SKILL.md) | Ticket to merge, one writer per ticket, two human gates. |
-| Review | done | [`core/agents/sub-review.md`](../core/agents/sub-review.md) | Independent reviewer, findings table, round cap, history in `reviews.log`; optional second reviewer from another provider. |
+| Review | done | [`core/agents/sub-review.md`](../core/agents/sub-review.md) | Independent reviewer, findings table, round cap, history in `reviews.log`. |
 | Verification | partial | [`core/agents/sub-review.md`](../core/agents/sub-review.md) | One test per criterion and CI; the reviewer lists every criterion without a test as "not covered". Partial: an agent does it, not an automatic check. |
 | Observability | partial | [`core/scripts/metrics.py`](../core/scripts/metrics.py) | Sessions, guard ask rates, outcome of asks, tokens/turns/time per ticket (`usage_report.py --ticket`, from a `run.json`) and a weekly view (`metrics.py --week`) that also lists, by command head, the commands that ran outside the sandbox without asking. Partial: `ticket-flow` no longer writes `run.json`, so per-ticket numbers exist only if you run `run_json.py`; cost per ticket ignores subagent transcripts, so it is understated, and there is no real approval-rate data yet. |
 | Knowledge | done | [`core/skills/session-handoff/SKILL.md`](../core/skills/session-handoff/SKILL.md) | Handoffs, per-repo `AGENTS.md` via `repo-guardrails`, a repeated mistake becomes a rule (`meta-setup`, manual). |

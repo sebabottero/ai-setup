@@ -29,14 +29,14 @@
 ## ⚪ Optional, later
 - A tool to cut long command output.
 - A second model family as reviewer (OpenCode with another provider + the `sub-review` agent).
-- `srt` as an OS-level wall for OpenCode; `ask_mcp_tools` translated for OpenCode.
+- Verify the opt-in `srt` wall for OpenCode against a real `srt`; `ask_mcp_tools` translated for OpenCode.
 
 ## 🧱 Design decisions
 | Decision | Why |
 |---|---|
 | Shared `core/guard/guard.py`: hook in Claude, plugin in OpenCode, tests (with known gaps) | One logic for both tools; OpenCode only had globs. Includes git's global options (`--no-pager`, `-c`, `--git-dir`) |
 | Claude's native sandbox from `policy.json` + `auto` mode | A regex is never complete: the wall has to be the operating system |
-| `protected_paths`: editing policy, guard, hooks, plugins, installer or tests asks for OK | An agent that edits its own rules has loose limits |
+| `protected_paths`: editing policy, guard, hooks, plugins or installer asks for OK | An agent that edits its own rules has loose limits |
 | `AGENTS.md` kept short; `sub-review` audits tests and minimal diff | Fewer always-loaded instructions = better compliance; avoid duplicate paths and tailor-made tests |
 | `ticket-flow` with a single writer | Parallel writers clash; fewer parts that can fail |
 | `adapters/<tool>/` accepts its own skills, agents, hooks and plugins | Tune each tool without breaking the common contract |
@@ -77,14 +77,14 @@
 ## ⚪ Opcional, más adelante
 - Una herramienta que recorte la salida larga de los comandos.
 - Una segunda familia de modelos como revisora (OpenCode con otro proveedor + el agente `sub-review`).
-- `srt` como muro a nivel de sistema operativo para OpenCode; `ask_mcp_tools` traducido para OpenCode.
+- Verificar el muro opcional `srt` de OpenCode contra un `srt` real; `ask_mcp_tools` traducido para OpenCode.
 
 ## 🧱 Decisiones de diseño
 | Decisión | Por qué |
 |---|---|
 | `core/guard/guard.py` compartido: hook en Claude, plugin en OpenCode, tests (con huecos conocidos) | Una sola lógica para ambas herramientas; OpenCode solo tenía globs. Incluye las opciones globales de git (`--no-pager`, `-c`, `--git-dir`) |
 | Sandbox nativo de Claude desde `policy.json` + modo `auto` | Una regex nunca es completa: el muro tiene que ser el sistema operativo |
-| `protected_paths`: editar policy, guard, hooks, plugins, instalador o tests pide OK | Un agente que edita sus propias reglas tiene límites flojos |
+| `protected_paths`: editar policy, guard, hooks, plugins o instalador pide OK | Un agente que edita sus propias reglas tiene límites flojos |
 | `AGENTS.md` corto; `sub-review` audita tests y diff mínimo | Menos instrucciones siempre cargadas = mejor cumplimiento; evita caminos duplicados y tests a medida |
 | `ticket-flow` con un solo escritor | Los escritores en paralelo chocan; menos piezas que pueden fallar |
 | `adapters/<herramienta>/` acepta sus propias skills, agentes, hooks y plugins | Ajusta cada herramienta sin romper el contrato común |
