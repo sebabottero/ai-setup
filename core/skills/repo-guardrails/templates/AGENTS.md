@@ -26,6 +26,9 @@ Every rule is either `E:` (a test fails CI when it breaks) or ends with `(until 
 
 Product decisions go in `docs/decisions/NNN-<topic>.md` (copy `000-template.md`).
 
+## Plans
+A plan that adds or moves a module says which boundary and test cover it.
+
 ## Boundaries
 - <Do not do X unless asked.>
 - No new dependencies without asking.
