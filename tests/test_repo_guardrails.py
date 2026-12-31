@@ -60,6 +60,52 @@ class AgentsTemplate(unittest.TestCase):
         self.assertRegex(rules, r"(?m)^- .*\(until YYYY-MM-DD\)$")
 
 
+class ModuleBoundaries(unittest.TestCase):
+    """Confirmed boundaries get a test and a written decision; without one, nothing is invented."""
+
+    def setUp(self):
+        self.skill = read(SKILL_DIR, "SKILL.md")
+
+    def step(self, number):
+        match = re.search(rf"(?ms)^{number}\. \*\*.*?(?=^\d\. \*\*|^## |\Z)", self.skill)
+        self.assertIsNotNone(match, f"step {number} missing")
+        return match.group(0)
+
+    def test_boundaries_are_confirmed_by_the_user_and_tested(self):
+        self.assertIn("propose boundaries", self.step(1))
+        self.assertIn("the user confirms", self.step(1))
+        self.assertIn("each module", self.step(2))
+        self.assertRegex(self.step(4), r"each confirmed boundary.*E:")
+        self.assertIn("No confirmed boundary: no test", self.step(4))
+        self.assertIn("no stack decided", self.step(4))
+
+    def test_architecture_decision_only_with_a_boundary(self):
+        step = self.step(6)
+        for needle in ("docs/decisions/001-architecture.md", "why", "alternatives",
+                       "No confirmed boundary: no decision", "next free number"):
+            self.assertIn(needle, step)
+        self.assertIn("001-architecture.md", section(self.skill, "Receipt"))
+
+    def test_empty_repo_is_covered(self):
+        step = self.step(1)
+        for needle in ("no code or verify command yet", "skip steps 5 and 7", "Receipt",
+                       "a tracked file in each", "agree the verify command"):
+            self.assertIn(needle, step)
+
+    def test_when_to_offer_lives_in_core_rules_only(self):
+        self.assertNotIn("never run it unasked", self.skill)
+        rules = section(read(ROOT, "core", "AGENTS.md"), "Repos without agent rules")
+        self.assertIn("New repo you will keep: use the `repo-guardrails` skill from the start", rules)
+        self.assertIn("Otherwise, and in an existing repo with no `AGENTS.md`, offer it, never run it unasked",
+                      " ".join(rules.split()))
+
+    def test_template_asks_plans_to_name_the_boundary(self):
+        text = read(TEMPLATES, "AGENTS.md")
+        self.assertIn("A plan that adds or moves a module says which boundary and test cover it.",
+                      section(text, "Plans") or "")
+        self.assertLess(len(text.splitlines()), 60)
+
+
 class OtherTemplates(unittest.TestCase):
     def test_decision_template_is_short_and_complete(self):
         text = read(TEMPLATES, "decisions", "000-template.md")
